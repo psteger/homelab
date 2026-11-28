@@ -1,0 +1,67 @@
+# ---------------------------------------------------------------------------
+# Secrets: NEVER commit plaintext. Encrypted files are *.sops.yaml / *.age.
+# ---------------------------------------------------------------------------
+# age identities (plaintext). Encrypted copies end in .age and are allowed.
+*.agekey
+keys.txt
+age.key
+**/age/*.key
+# Local, git-ignored secrets folder copied onto the USB at build time
+bootstrap/usb/secrets/
+secrets.local/
+# Decrypted SOPS output and scratch files
+*.decrypted.*
+*.dec.yaml
+*.plain.yaml
+# Generic secret material
+.env
+.env.*
+*.pem
+*.key
+id_rsa*
+id_ed25519*
+*.ppk
+# Kubernetes / Talos client configs (regenerable from git)
+kubeconfig
+*.kubeconfig
+talosconfig
+talos/clusterconfig/
+
+# ---------------------------------------------------------------------------
+# Build outputs
+# ---------------------------------------------------------------------------
+bootstrap/usb/build/
+*.iso
+*.img
+bootstrap/**/*.tar
+rendered/
+out/
+
+# ---------------------------------------------------------------------------
+# Tooling state
+# ---------------------------------------------------------------------------
+# OpenTofu / Terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+crash.log
+# Ansible
+*.retry
+.ansible/
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# ---------------------------------------------------------------------------
+# Editor / OS / local tool settings
+# ---------------------------------------------------------------------------
+.DS_Store
+Thumbs.db
+*.swp
+*~
+.idea/
+.vscode/
+.claude/settings.local.json
