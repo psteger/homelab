@@ -1,0 +1,16 @@
+# LoadBalancer pool in the servers VLAN (network/vlans.yaml lb_pool), announced over L2.
+apiVersion: cilium.io/v2
+kind: CiliumLoadBalancerIPPool
+metadata: { name: servers }
+spec:
+  blocks:
+    - start: 10.10.30.200
+      stop: 10.10.30.249
+---
+apiVersion: cilium.io/v2alpha1
+kind: CiliumL2AnnouncementPolicy
+metadata: { name: servers }
+spec:
+  interfaces: ["^lan0$"]           # Talos link alias (talos/nodes/*.yaml)
+  loadBalancerIPs: true
+  externalIPs: false

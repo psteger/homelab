@@ -1,0 +1,60 @@
+# Apply order: CRDs → controllers → secrets (private repo, SOPS) → configs → apps.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata: { name: crds, namespace: flux-system }
+spec:
+  interval: 1h
+  sourceRef: { kind: GitRepository, name: gateway-api }
+  path: ./config/crd/standard
+  prune: false                     # never delete CRDs (and every object of that kind) by accident
+  wait: true
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata: { name: infra-controllers, namespace: flux-system }
+spec:
+  interval: 30m
+  dependsOn: [{ name: crds }]
+  sourceRef: { kind: GitRepository, name: homelab }
+  path: ./kubernetes/infrastructure/controllers
+  prune: true
+  wait: true
+  timeout: 15m
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata: { name: secrets, namespace: flux-system }
+spec:
+  interval: 30m
+  dependsOn: [{ name: infra-controllers }]   # namespaces exist first
+  sourceRef: { kind: GitRepository, name: homelab-private }
+  path: ./kubernetes/secrets
+  prune: true
+  decryption: { provider: sops, secretRef: { name: sops-age } }
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata: { name: infra-configs, namespace: flux-system }
+spec:
+  interval: 30m
+  dependsOn: [{ name: infra-controllers }, { name: secrets }]
+  sourceRef: { kind: GitRepository, name: homelab }
+  path: ./kubernetes/infrastructure/configs
+  prune: true
+  wait: true
+  postBuild:
+    substituteFrom:
+      - { kind: Secret, name: cluster-settings }   # DOMAIN, ACME_EMAIL (homelab-private)
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata: { name: apps, namespace: flux-system }
+spec:
+  interval: 30m
+  dependsOn: [{ name: infra-configs }]
+  sourceRef: { kind: GitRepository, name: homelab }
+  path: ./kubernetes/apps
+  prune: true
+  postBuild:
+    substituteFrom:
+      - { kind: Secret, name: cluster-settings }

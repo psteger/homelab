@@ -1,0 +1,9 @@
+# Root of the cluster (PLAN.md §7.2 step 6). Stage B creates the `homelab` and
+# `homelab-private` GitRepositories itself (pinned to the bootstrap commit, later moved
+# to main by tools/handoff), so they are deliberately NOT defined here: defining them
+# here would flip them to `main` before the pinned run is proven.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - sources.yaml
+  - stack.yaml

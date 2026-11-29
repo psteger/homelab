@@ -1,0 +1,48 @@
+# One shared Gateway at 10.10.30.200 for *.home.${DOMAIN} (PLAN.md §4.4: Pi-hole points the
+# wildcard here). Apps attach HTTPRoutes to it.
+apiVersion: v1
+kind: Namespace
+metadata: { name: gateway }
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata: { name: wildcard-home, namespace: gateway }
+spec:
+  secretName: wildcard-home-tls
+  issuerRef: { kind: ClusterIssuer, name: letsencrypt }
+  dnsNames: ["home.${DOMAIN}", "*.home.${DOMAIN}"]
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata: { name: home, namespace: gateway }
+spec:
+  gatewayClassName: cilium
+  infrastructure:
+    annotations:
+      lbipam.cilium.io/ips: 10.10.30.200
+  listeners:
+    - name: https
+      protocol: HTTPS
+      port: 443
+      hostname: "*.home.${DOMAIN}"
+      tls:
+        mode: Terminate
+        certificateRefs: [{ name: wildcard-home-tls }]
+      allowedRoutes:
+        namespaces: { from: All }
+    - name: http
+      protocol: HTTP
+      port: 80
+      hostname: "*.home.${DOMAIN}"
+      allowedRoutes:
+        namespaces: { from: Same }
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: { name: http-to-https, namespace: gateway }
+spec:
+  parentRefs: [{ name: home, sectionName: http }]
+  rules:
+    - filters:
+        - type: RequestRedirect
+          requestRedirect: { scheme: https, statusCode: 301 }

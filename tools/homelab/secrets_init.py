@@ -87,6 +87,23 @@ def _talenv() -> dict:
     return {f"TALOS_{n}_MAC": f"TODO: talos-{n} NIC MAC (Phase 0 step 7)" for n in (1, 2, 3)}
 
 
+def _k8s_secret(name: str, ns: str, data: dict) -> dict:
+    return {"apiVersion": "v1", "kind": "Secret", "metadata": {"name": name, "namespace": ns}, "stringData": data}
+
+
+def _cluster_settings() -> dict:
+    return _k8s_secret("cluster-settings", "flux-system", {
+        "DOMAIN": "TODO: the domain bought in Phase 0 step 1",
+        "ACME_EMAIL": "TODO: email for Let's Encrypt expiry notices",
+    })
+
+
+def _cloudflare_k8s() -> dict:
+    return _k8s_secret("cloudflare-api-token", "cert-manager", {
+        "api-token": "TODO: same Cloudflare DNS-edit token as the router's (Phase 0 step 1)",
+    })
+
+
 OVERRIDES_SKELETON = """\
 # Identifying, not secret (PLAN.md D29). Deep-merged over homelab/network/vyos/values.yaml.
 # Schema and examples: homelab/network/overrides.example.yaml. TODO values block rendering.
@@ -109,6 +126,8 @@ TARGETS = {
     "network/automation-ssh.sops.yaml": _automation_ssh,
     "talos/talsecret.sops.yaml": _talsecret,
     "talos/talenv.sops.yaml": _talenv,
+    "kubernetes/secrets/flux-system/cluster-settings.sops.yaml": _cluster_settings,
+    "kubernetes/secrets/cert-manager/cloudflare-api-token.sops.yaml": _cloudflare_k8s,
 }
 
 
@@ -138,7 +157,7 @@ def init(private: Path) -> list[str]:
             continue
         data = make()
         encrypt_to(private, rel, data)
-        todo = [k for k, v in data.items() if isinstance(v, str) and v.startswith("TODO")]
+        todo = [t.split(" (")[0] for t in find_todos(data)]
         report.append(f"created: {rel}" + (f"  (you fill in: {', '.join(todo)})" if todo else ""))
     ov = private / "network/overrides.yaml"
     if ov.exists():

@@ -212,3 +212,9 @@ def test_todo_secrets_block_render(model):
     model["secrets"]["vyos"]["tailscale_authkey"] = "TODO: get it from the admin console"
     with pytest.raises(ConfigError, match="tailscale_authkey"):
         render_vyos.render(model)
+
+
+def test_flux_substitution():
+    from homelab.k8s_check import substitute
+    out, missing = substitute("host: a.${DOMAIN} mail: ${ACME_EMAIL} x: ${NOPE}", {"DOMAIN": "example.com", "ACME_EMAIL": "a@b"})
+    assert out == "host: a.example.com mail: a@b x: ${NOPE}" and missing == ["NOPE"]

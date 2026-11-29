@@ -1,0 +1,31 @@
+# Cilium on Talos (PLAN.md D9): kube-proxy replacement through KubePrism, L2 announcements
+# for the LoadBalancer pool, Gateway API, BPF masquerade.
+ipam:
+  mode: kubernetes
+kubeProxyReplacement: true
+k8sServiceHost: localhost
+k8sServicePort: 7445                # KubePrism
+securityContext:
+  capabilities:
+    ciliumAgent: [CHOWN, KILL, NET_ADMIN, NET_RAW, IPC_LOCK, SYS_ADMIN, SYS_RESOURCE, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
+    cleanCiliumState: [NET_ADMIN, SYS_ADMIN, SYS_RESOURCE]
+cgroup:
+  autoMount: { enabled: false }
+  hostRoot: /sys/fs/cgroup
+bpf:
+  masquerade: true
+l2announcements:
+  enabled: true
+k8sClientRateLimit:                 # recommended with L2 announcements (lease renewals)
+  qps: 20
+  burst: 40
+externalIPs:
+  enabled: true
+gatewayAPI:
+  enabled: true
+operator:
+  replicas: 2
+hubble:
+  enabled: true
+  relay: { enabled: false }
+  ui: { enabled: false }

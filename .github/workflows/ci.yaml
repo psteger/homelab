@@ -48,6 +48,12 @@ jobs:
           chmod +x "$RUNNER_TEMP/talosctl"
           TALOSCTL="$RUNNER_TEMP/talosctl" tools/talos-genconfig.sh --examples --out "$RUNNER_TEMP/talos"
 
+      - name: Flux tree (kustomize build + kubeconform + helm template every HelmRelease)
+        run: |
+          KC=$(curl -fsSL https://api.github.com/repos/yannh/kubeconform/releases/latest | jq -r .tag_name)
+          curl -fsSL "https://github.com/yannh/kubeconform/releases/download/$KC/kubeconform-linux-amd64.tar.gz" | tar xz -C "$RUNNER_TEMP" kubeconform
+          KUBECONFORM="$RUNNER_TEMP/kubeconform" uv run homelab check k8s
+
       - name: upload rendered configs
         uses: actions/upload-artifact@v7
         with:

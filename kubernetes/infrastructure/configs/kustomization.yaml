@@ -1,0 +1,10 @@
+# ${DOMAIN} and ${ACME_EMAIL} are substituted by Flux from the cluster-settings Secret
+# (homelab-private), so neither appears in this public repo.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - cilium-lb.yaml
+  - network-policy.yaml
+  - cluster-issuer.yaml
+  - gateway.yaml
+  - monitoring-scrapes.yaml

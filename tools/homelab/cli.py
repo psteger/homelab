@@ -5,6 +5,7 @@
   uv run homelab render switch-baseline --examples   # Phase 0 serial-console paste
   uv run homelab check firewall [--examples | --private PATH]
   uv run homelab check parity  [--private PATH]
+  uv run homelab check k8s                     # kustomize build + kubeconform + helm template
   uv run homelab check all --examples          # what CI runs
   uv run homelab secrets init [--private PATH] # create encrypted secret files (generated + TODOs)
 
@@ -18,7 +19,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from . import fwcheck, parity, render_switch, render_vyos, secrets_init
+from . import fwcheck, k8s_check, parity, render_switch, render_vyos, secrets_init
 from .config import PUBLIC_ROOT, ConfigError, Sources, load_network, load_yaml
 
 
@@ -69,6 +70,12 @@ def check_firewall(model: dict) -> int:
 
 
 def cmd_check(a) -> int:
+    if a.what == "k8s":
+        errors = k8s_check.check()
+        for e in errors:
+            print(f"  FAIL {e}")
+        print("k8s: OK" if not errors else f"k8s: {len(errors)} problem(s)")
+        return 1 if errors else 0
     if a.what == "parity":
         src = Sources.from_args(a.private, False)
         errors, notes = parity.check(src.private)
@@ -116,7 +123,7 @@ def main(argv: list[str] | None = None) -> int:
     si.set_defaults(func=cmd_secrets)
 
     c = sub.add_parser("check")
-    c.add_argument("what", choices=["firewall", "parity", "all"])
+    c.add_argument("what", choices=["firewall", "parity", "k8s", "all"])
     src_args(c)
     c.set_defaults(func=cmd_check)
 
