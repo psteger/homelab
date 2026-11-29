@@ -73,12 +73,64 @@ def script(cmds: list[str], deletes: list[str]) -> str:
             "configure\n" + body + "\ncommit\nexit\n")
 
 
+def test_apply(model: dict, r, keydir: Path, ssh_port: int, api_port: int) -> bool:
+    """Drive the real apply path (SSH from this host through the break-glass port)."""
+    import copy
+    import time
+
+    from homelab.vyos_apply import Target, VyosApplier
+    pihole = str(model["vlans"]["reservations"]["containers"]["pihole"])
+    pihole = f"10.10.250.{pihole}"
+    t = Target(host="127.0.0.1", port=ssh_port, key_file=keydir / "k", known_hosts=keydir / "known_hosts",
+               api_url=f"https://127.0.0.1:{api_port}", api_key=model["secrets"]["vyos"]["api_key"])
+    ap = VyosApplier(t, confirm_minutes=1, log=lambda m: print(m, flush=True))
+    ok = True
+
+    def check(label: str, cond: bool, detail: str = "") -> None:
+        nonlocal ok
+        ok &= cond
+        print(f"   {'ok  ' if cond else 'FAIL'} {label}{(': ' + detail) if detail and not cond else ''}", flush=True)
+
+    print("== apply path over SSH (break-glass port)", flush=True)
+    d = ap.diff(r.commands)
+    check("full replace of the same render shows no diff (hw-ids kept, deletes re-set)", d == "", d[:600])
+
+    changed = copy.deepcopy(model)
+    changed["values"]["ntp_servers"] = changed["values"]["ntp_servers"] + ["time.google.com"]
+    r2 = render_vyos.render(changed)
+    try:
+        res = ap.apply(r2.commands, r2.files, pihole, health_wait=10, health_retries=18)
+    except Exception as e:  # noqa: BLE001
+        print(ap.ssh("sudo podman logs --tail 25 pihole 2>&1\n"), flush=True)
+        check("change applied", False, str(e))
+        return False
+    check("change: diff → prepare → commit-confirm → health → confirm + save", res.steps[-1] == "confirmed + saved", str(res.steps))
+    saved = ap.ssh("grep -c time.google.com /config/config.boot || true\n").strip().splitlines()
+    check("change is in the saved config (/config/config.boot)", bool(saved) and saved[-1] not in ("", "0"), str(saved))
+    check("re-apply of the new render is a no-op", ap.diff(r2.commands) == "")
+
+    bad = copy.deepcopy(changed)
+    bad["values"]["ntp_servers"] = ["time.example.invalid"]
+    r3 = render_vyos.render(bad)
+    ap.commit_confirm(r3.commands)                 # deliberately never confirmed
+    live = ap.running()
+    check("unconfirmed change is active before the timer fires", any("time.example.invalid" in c for c in live))
+    print("   waiting 100 s for VyOS to roll back the unconfirmed commit ...", flush=True)
+    time.sleep(100)
+    check("unconfirmed commit rolled back by VyOS (back to the confirmed render)", ap.diff(r2.commands) == "",
+          ap.diff(r2.commands)[:400])
+    return ok
+
+
 def main() -> int:
+    sys.stdout.reconfigure(line_buffering=True)
     ap = argparse.ArgumentParser()
     g = ap.add_mutually_exclusive_group()
     g.add_argument("--examples", action="store_true", default=True)
     g.add_argument("--private", help="homelab-private path; run under tools/with-master-key.sh")
     ap.add_argument("--keep-open", action="store_true", help="drop into the VM console at the end")
+    ap.add_argument("--test-apply", action="store_true",
+                    help="after the commits, exercise tools/homelab/vyos_apply over SSH: no-op, change+confirm, unconfirmed rollback")
     ap.add_argument("--run", action="append", default=[], help="extra shell command to run and print after the checks (repeatable)")
     a = ap.parse_args()
 
@@ -86,6 +138,13 @@ def main() -> int:
     iso = ensure_iso(lk)
     ex = CACHE / f"extract-{lk['version']}"
     model = load_network(Sources.from_args(a.private, a.private is None))
+    keydir = None
+    if a.test_apply:
+        # Throwaway automation key: the render puts its public half in the router login.
+        keydir = Path(tempfile.mkdtemp(prefix="vyos-vm-key-", dir=os.environ.get("XDG_RUNTIME_DIR") or "/dev/shm"))
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(keydir / "k")], check=True)
+        model["secrets"]["automation_ssh"]["public_key"] = (keydir / "k.pub").read_text().strip()
+    ssh_port, api_port = 22000 + os.getpid() % 1000, 23000 + os.getpid() % 1000
     r = render_vyos.render(model)
     containers = [c for c in r.commands if c.startswith("set container")]
     base = [c for c in r.commands if not c.startswith("set container")]
@@ -106,6 +165,8 @@ def main() -> int:
     for path, content in r.files.items():
         files_sh += [f"mkdir -p {os.path.dirname(path)}", f"cat > {path} <<'HOMELAB_EOF'", content.rstrip("\n"), "HOMELAB_EOF"]
     (share / "files.sh").write_text("\n".join(files_sh) + "\n")
+    for i, extra in enumerate(a.run):        # long lines garble on the serial console: run from files
+        (share / f"run{i}.sh").write_text(extra + "\n")
 
     qemu = [
         "qemu-system-x86_64", "-enable-kvm", "-cpu", "host", "-m", "4096", "-smp", "4",
@@ -114,7 +175,10 @@ def main() -> int:
                    "nonetworking union=overlay console=ttyS0,115200 net.ifnames=0 biosdevname=0",
         "-cdrom", str(iso),
         "-drive", f"file=fat:ro:{share},format=raw,if=virtio,readonly=on",
-        "-netdev", "user,id=bg,restrict=on", "-device", "virtio-net-pci,netdev=bg",     # eth0 break-glass
+        # eth0 break-glass: host 127.0.0.1 forwards reach the router's break-glass address
+        "-netdev", f"user,id=bg,restrict=on,net=172.16.255.0/24,host=172.16.255.2,"
+                   f"hostfwd=tcp:127.0.0.1:{ssh_port}-172.16.255.1:22,hostfwd=tcp:127.0.0.1:{api_port}-172.16.255.1:443",
+        "-device", "virtio-net-pci,netdev=bg",
         "-netdev", "user,id=wan", "-device", "virtio-net-pci,netdev=wan",               # eth1 WAN
         "-netdev", "user,id=lan,restrict=on", "-device", "virtio-net-pci,netdev=lan",   # eth2 LAN trunk
         "-display", "none", "-serial", "stdio", "-monitor", "none", "-no-reboot",
@@ -185,14 +249,18 @@ def main() -> int:
             res = [l.strip() for l in sh(cmd).splitlines()[1:] if l.strip()]
             print(f"   {name}: {res[-1] if res else '?'}")
 
-        for extra in a.run:
+        if a.test_apply:
+            ok &= test_apply(model, r, keydir, ssh_port, api_port)
+
+        for i, extra in enumerate(a.run):
             step(f"run: {extra}")
-            print(sh(extra, timeout=600))
+            print(sh(f"bash /mnt/share/run{i}.sh 2>&1", timeout=600))
 
         step("idempotency: re-apply the full render; compare must be empty")
-        out = sh("vbash /mnt/share/compare.vsh 2>&1 | tail -n 60", timeout=900)
-        changed = [l for l in out.splitlines() if l.startswith(("+", "-")) and not l.startswith(("+++", "---"))]
-        print("   no changes" if not changed else "   CHANGES:\n" + "\n".join("     " + c for c in changed[:30]))
+        if a.test_apply:
+            print("   skipped: --test-apply changed the config on purpose (its own no-op checks passed above)")
+        else:
+            ok &= idempotency(sh)
 
         if a.keep_open:
             print("VM console (Ctrl-] to quit)")
@@ -201,19 +269,32 @@ def main() -> int:
         ok = False
         print("TIMEOUT waiting for the VM; see console log")
     finally:
-        vm.terminate(force=True)
-        log.close()
-        if private_mode:
-            subprocess.run(f"find {share} -type f -exec shred -u {{}} +", shell=True, check=False)
-            shutil.rmtree(share, ignore_errors=True)
-            print("share dir and console log shredded (real config)")
-        else:
-            keep = Path(tempfile.gettempdir()) / "vyos-vm-console.log"
-            shutil.copy(share / "console.log", keep)
-            shutil.rmtree(share, ignore_errors=True)
-            print(f"console log: {keep}")
+        _cleanup(vm, log, keydir, private_mode, share)
     print("RESULT:", "PASS" if ok else "FAIL")
     return 0 if ok else 1
+
+
+def idempotency(sh) -> bool:
+    out = sh("vbash /mnt/share/compare.vsh 2>&1 | tail -n 60", timeout=900)
+    changed = [l for l in out.splitlines() if l.startswith(("+", "-")) and not l.startswith(("+++", "---"))]
+    print("   no changes" if not changed else "   CHANGES:\n" + "\n".join("     " + c for c in changed[:30]))
+    return not changed
+
+
+def _cleanup(vm, log, keydir, private_mode, share) -> None:
+    vm.terminate(force=True)
+    log.close()
+    if keydir:
+        shutil.rmtree(keydir, ignore_errors=True)
+    if private_mode:
+        subprocess.run(f"find {share} -type f -exec shred -u {{}} +", shell=True, check=False)
+        shutil.rmtree(share, ignore_errors=True)
+        print("share dir and console log shredded (real config)")
+    else:
+        keep = Path(tempfile.gettempdir()) / "vyos-vm-console.log"
+        shutil.copy(share / "console.log", keep)
+        shutil.rmtree(share, ignore_errors=True)
+        print(f"console log: {keep}")
 
 
 if __name__ == "__main__":

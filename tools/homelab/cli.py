@@ -8,6 +8,7 @@
   uv run homelab check k8s                     # kustomize build + kubeconform + helm template
   uv run homelab check all --examples          # what CI runs
   uv run homelab secrets init [--private PATH] # create encrypted secret files (generated + TODOs)
+  uv run homelab apply vyos [--dry-run]        # live router: diff → commit-confirm → health → confirm + save
   uv run homelab power reconcile [--dry-run]   # R720 power from power/r720xd.yaml (needs master/cluster key)
 
 Without --examples, the private repo is --private, $HOMELAB_PRIVATE, or ../homelab-private,
@@ -18,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -121,6 +123,52 @@ def cmd_power(a) -> int:
     return 0
 
 
+def cmd_vlan_probe(a) -> int:
+    from . import vlan_probe
+    from .net import Addressing
+    addr = Addressing(load_yaml(PUBLIC_ROOT / "network/vlans.yaml"))
+    probes = load_yaml(PUBLIC_ROOT / "tests/firewall-invariants.yaml")["probes"]
+    if a.plan:
+        for pl in vlan_probe.plan(probes, addr):
+            how = pl.skip and f"skip: {pl.skip}" or f"{pl.src_vlan} -> {'listener in ' + pl.dst_vlan if pl.dst_vlan else 'real target'}"
+            print(f"  {pl.probe['name']:40} {how}")
+        return 0
+    if os.geteuid() != 0:
+        raise ConfigError("vlan-probe needs root (namespaces, VLAN interfaces): sudo uv run homelab vlan-probe ...")
+    failures = vlan_probe.run_live(a.iface, addr, probes)
+    print("vlan-probe: OK" if not failures else f"vlan-probe: {len(failures)} FAILED")
+    return 1 if failures else 0
+
+
+def cmd_apply(a) -> int:
+    import tempfile
+
+    from .net import Addressing
+    from .vyos_apply import Target, VyosApplier
+    model = load_network(_sources(a))
+    if a.examples:
+        raise ConfigError("apply needs the real config: use --private (under tools/with-master-key.sh)")
+    addr = Addressing(model["vlans"])
+    host = a.host or str(addr.gateway("servers"))
+    r = render_vyos.render(model)
+    kdir = Path(tempfile.mkdtemp(dir=os.environ.get("XDG_RUNTIME_DIR") or "/dev/shm"))
+    key = kdir / "id"
+    try:
+        key.write_text(model["secrets"]["automation_ssh"]["private_key"])
+        key.chmod(0o600)
+        t = Target(host=host, port=a.port, key_file=key,
+                   api_url=a.api_url or f"https://{host}", api_key=model["secrets"]["vyos"]["api_key"])
+        res = VyosApplier(t, confirm_minutes=a.confirm_minutes).apply(
+            r.commands, r.files, str(addr.reservation("containers.pihole")), dry_run=a.dry_run)
+        if res.diff:
+            print(res.diff)
+        print("steps: " + " → ".join(res.steps))
+        return 0
+    finally:
+        subprocess.run(["shred", "-u", str(key)], check=False)
+        kdir.rmdir()
+
+
 def cmd_secrets(a) -> int:
     src = Sources.from_args(a.private, False)
     for line in secrets_init.init(src.private):
@@ -147,6 +195,21 @@ def main(argv: list[str] | None = None) -> int:
     si.add_argument("action", choices=["init"])
     si.add_argument("--private")
     si.set_defaults(func=cmd_secrets)
+
+    apl = sub.add_parser("apply", help="apply the rendered config to the live router (commit-confirm, health, confirm, save)")
+    apl.add_argument("target", choices=["vyos"])
+    apl.add_argument("--host", help="router address (default: servers gateway)")
+    apl.add_argument("--port", type=int, default=22)
+    apl.add_argument("--api-url")
+    apl.add_argument("--confirm-minutes", type=int, default=5)
+    apl.add_argument("--dry-run", action="store_true", help="show the diff only")
+    src_args(apl)
+    apl.set_defaults(func=cmd_apply)
+
+    vp = sub.add_parser("vlan-probe", help="live DHCP + firewall invariants from a laptop on the test trunk")
+    vp.add_argument("--iface", required=True, help="laptop NIC cabled to the switch test-trunk port")
+    vp.add_argument("--plan", action="store_true", help="print the probe plan only")
+    vp.set_defaults(func=cmd_vlan_probe)
 
     pw = sub.add_parser("power", help="R720 power reconciler (PLAN.md §8.4)")
     pw.add_argument("action", choices=["reconcile"])

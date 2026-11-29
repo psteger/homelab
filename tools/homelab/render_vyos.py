@@ -88,8 +88,15 @@ class VyosRenderer:
         for ns in v["system_name_servers"]:
             s("system name-server", ns)
         s("system console device ttyS0 speed", 115200)
+        s("system console device ttyS0 kernel")          # VyOS default; a full replace would drop it
         s("system config-management commit-revisions", 100)
+        s("system config-management commit-confirm action", "reload")   # rollback = reload, not reboot (§8.1)
         s("system login user vyos authentication encrypted-password", self.sec["console_password_hash"])
+        s("system login user vyos authentication plaintext-password", "")   # VyOS keeps this empty next to the hash
+        # Stock VyOS defaults: rendered so a full replace doesn't silently drop them.
+        s("system login operator-group default command-policy allow", "*")
+        s("system option reboot-on-upgrade-failure", 5)
+        s("system syslog local facility local7 level", "debug")
         keys = dict(v.get("admin_ssh_keys") or {})
         ktype, kdata = self.m["secrets"]["automation_ssh"]["public_key"].split()[:2]
         keys["automation"] = {"type": ktype, "key": kdata}
@@ -196,6 +203,9 @@ class VyosRenderer:
         s, fw = self.out.set, self.fw
         for st, act in (("established", "accept"), ("related", "accept"), ("invalid", "drop")):
             s(f"firewall global-options state-policy {st} action", act)
+        # The state policy also applies to bridged traffic, and ARP has no conntrack state
+        # ("invalid"), so without this the container bridges drop ARP and containers are cut off.
+        s("firewall global-options apply-to-bridged-traffic accept-invalid ethernet-type", "arp")
 
         for g, members in sorted((fw.get("address_groups") or {}).items()):
             for m in members:
@@ -385,12 +395,17 @@ class VyosRenderer:
         net = c["network"]
         s(f"container network {net} prefix", self.addr.networks["containers"])
         s(f"container network {net} description", "router-internal container network")
+        s(f"container network {net} no-name-server")     # containers set their own resolvers below
 
         p = c["pihole"]
         b = "container name pihole"
         s(f"{b} image", p["image"])
         s(f"{b} network {net} address", self.pihole_ip)
         s(f"{b} network {net} mac", stable_mac("pihole", net))
+        # Pi-hole's own resolver must not depend on Pi-hole: on a fresh volume it builds its
+        # blocklist DB (needs DNS) before FTL answers, and the router runs no resolver.
+        for ns in p["upstream_dns"][:2]:
+            s(f"{b} name-server", ns)
         s(f"{b} memory", p["memory_mb"])
         s(f"{b} restart", "on-failure")
         s(f"{b} environment TZ value", v["timezone"])
@@ -411,9 +426,12 @@ class VyosRenderer:
         routes = ",".join(str(self.addr.subnet(n)) for n in t["advertise_routes"])
         s(f"container network {tnet} prefix", self.addr.networks[tnet])
         s(f"container network {tnet} description", "Tailscale subnet router")
+        s(f"container network {tnet} no-name-server")
         s(f"{b} image", t["image"])
         s(f"{b} network {tnet} address", str(self.addr.reservation(f"{tnet}.tailscale")))
         s(f"{b} network {tnet} mac", stable_mac("tailscale", tnet))
+        for ns in c["pihole"]["upstream_dns"][:2]:     # reach the control plane even if Pi-hole is down
+            s(f"{b} name-server", ns)
         s(f"{b} sysctl parameter net.ipv4.ip_forward value", 1)
         s(f"{b} capability", "net-admin")
         s(f"{b} capability", "net-raw")

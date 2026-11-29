@@ -1,0 +1,62 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended", ":dependencyDashboard", ":semanticCommitsDisabled"],
+  "timezone": "UTC",
+  "schedule": ["before 6am on saturday"],
+  "prConcurrentLimit": 5,
+  "flux": { "managerFilePatterns": ["/kubernetes/.+\\.ya?ml$/"] },
+  "helm-values": { "managerFilePatterns": ["/kubernetes/.+values\\.ya?ml$/"] },
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Digest-pinned container images in VyOS values and the Suricata toggle",
+      "managerFilePatterns": ["/^network/vyos/(values|suricata)\\.yaml$/"],
+      "matchStrings": ["image: (?<depName>docker\\.io/[^:\\s]+):(?<currentValue>[^@\\s]+)@(?<currentDigest>sha256:[a-f0-9]{64})"],
+      "datasourceTemplate": "docker"
+    },
+    {
+      "customType": "regex",
+      "description": "Talos version pin (talosctl and the Image Factory installer follow it)",
+      "managerFilePatterns": ["/^talos/factory\\.yaml$/"],
+      "matchStrings": ["\\nversion: (?<currentValue>v[0-9.]+)"],
+      "depNameTemplate": "siderolabs/talos",
+      "datasourceTemplate": "github-releases"
+    },
+    {
+      "customType": "regex",
+      "description": "Kubernetes version that Talos deploys",
+      "managerFilePatterns": ["/^talos/factory\\.yaml$/"],
+      "matchStrings": ["kubernetes_version: (?<currentValue>v[0-9.]+)"],
+      "depNameTemplate": "kubernetes/kubernetes",
+      "datasourceTemplate": "github-releases"
+    },
+    {
+      "customType": "regex",
+      "description": "gitleaks pinned in pre-commit CI's docker run",
+      "managerFilePatterns": ["/^\\.github/workflows/.+\\.ya?ml$/"],
+      "matchStrings": ["ghcr\\.io/gitleaks/gitleaks:(?<currentValue>v[0-9.]+)"],
+      "depNameTemplate": "ghcr.io/gitleaks/gitleaks",
+      "datasourceTemplate": "docker"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "Talos, Kubernetes and Cilium move together and need a VM/cluster check: never automerge, one group",
+      "matchDepNames": ["siderolabs/talos", "kubernetes/kubernetes", "cilium"],
+      "groupName": "talos-kubernetes-cilium",
+      "automerge": false
+    },
+    {
+      "description": "Router containers: a bump is applied by the network reconciler with commit-confirm; keep them reviewable",
+      "matchFileNames": ["network/vyos/**"],
+      "automerge": false
+    },
+    {
+      "description": "CI actions and pre-commit hooks are low risk",
+      "matchManagers": ["github-actions", "pre-commit"],
+      "automerge": true,
+      "automergeType": "pr"
+    }
+  ],
+  "pre-commit": { "enabled": true }
+}
