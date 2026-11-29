@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 
 from .config import ConfigError
 from .net import Addressing
+from .secrets_init import todos
 
 PROTO = {"tcp", "udp", "tcp_udp", "icmp"}
 
@@ -44,6 +45,8 @@ class VyosRenderer:
         self.v = model["values"]
         self.fw = model["firewall"]
         self.sec = model["secrets"]["vyos"]
+        todos(self.sec, "VyOS secrets")
+        todos(self.v, "network values/overrides")
         self.addr = Addressing(model["vlans"])
         self.addr.check_reservations()
         self.out = Rendered()
@@ -87,7 +90,10 @@ class VyosRenderer:
         s("system console device ttyS0 speed", 115200)
         s("system config-management commit-revisions", 100)
         s("system login user vyos authentication encrypted-password", self.sec["console_password_hash"])
-        for name, k in sorted((v.get("admin_ssh_keys") or {}).items()):
+        keys = dict(v.get("admin_ssh_keys") or {})
+        ktype, kdata = self.m["secrets"]["automation_ssh"]["public_key"].split()[:2]
+        keys["automation"] = {"type": ktype, "key": kdata}
+        for name, k in sorted(keys.items()):
             s(f"system login user vyos authentication public-keys {name} key", k["key"])
             s(f"system login user vyos authentication public-keys {name} type", k["type"])
         s("system ipv6 disable-forwarding")

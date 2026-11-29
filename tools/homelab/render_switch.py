@@ -15,6 +15,7 @@ import re
 
 from .config import ConfigError
 from .net import Addressing
+from .secrets_init import todos
 
 PORT_RE = re.compile(r"^(\d+)/(\d+)/(\d+)$")
 
@@ -66,6 +67,7 @@ def resolve_port(spec: dict, roles: dict) -> dict:
 
 def render(model: dict) -> str:
     sw, vlans_doc, sec = model["switch"], model["vlans"], model["secrets"]["switch"]
+    todos(sec, "switch")
     addr = Addressing(vlans_doc)
     vlans = vlans_doc["vlans"]
     bh = vlans_doc["blackhole"]
@@ -159,3 +161,42 @@ def render(model: dict) -> str:
     a("!")
     a("end")
     return "\n".join(L) + "\n"
+
+
+def baseline(model: dict) -> str:
+    """Phase 0 baseline to paste over the serial console (PLAN.md Phase 0, §7.5).
+
+    Deliberately minimal: it only adds the final management path. Existing VLAN 1 ports
+    keep serving the old LAN; the default-VLAN move and port assignments happen in the
+    Stage B push, inside its reload-after window.
+    """
+    sw, vlans = model["switch"], model["vlans"]["vlans"]
+    m = sw["mgmt"]
+    vid = vlans[m["vlan"]]["id"]
+    ip = ipaddress.ip_interface(m["ip"])
+    uplinks = [p for p, s in sw["ports"].items() if s.get("uplink")]
+    if len(uplinks) != 1:
+        raise ConfigError("exactly one port must be marked uplink: true")
+    return "\n".join([
+        "! Phase 0 switch baseline (PLAN.md). Paste in config mode over the serial console.",
+        "! Keeps VLAN 1 serving the current LAN; adds only the final management path.",
+        "enable",
+        "configure terminal",
+        f"hostname {sw['hostname']}",
+        f"vlan {vid} name {m['vlan']} by port",
+        f" tagged ethe {uplinks[0]}",
+        f" router-interface ve {vid}",
+        " exit",
+        f"interface ve {vid}",
+        f" ip address {ip.ip} {ip.netmask}",
+        " exit",
+        f"ip route 0.0.0.0/0 {m['gateway']}",
+        "crypto key generate rsa modulus 2048",
+        "! Import the Stage B / workstation public key here (see docs/runbooks/phase0.md, step 6),",
+        "! confirm key login works from the trusted side, THEN disable passwords:",
+        "! ip ssh password-authentication no",
+        "no telnet server",
+        "no web-management http",
+        "write memory",
+        "end",
+    ]) + "\n"

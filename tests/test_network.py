@@ -206,3 +206,9 @@ def test_container_macs_are_stable(model):
     a = [c for c in render_vyos.render(model).commands if " mac " in c and "container" in c]
     b = [c for c in render_vyos.render(model).commands if " mac " in c and "container" in c]
     assert a == b and len(a) == 2
+
+
+def test_todo_secrets_block_render(model):
+    model["secrets"]["vyos"]["tailscale_authkey"] = "TODO: get it from the admin console"
+    with pytest.raises(ConfigError, match="tailscale_authkey"):
+        render_vyos.render(model)

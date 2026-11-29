@@ -11,7 +11,15 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from .config import PUBLIC_ROOT, load_yaml, sops_decrypt
+from .config import PUBLIC_ROOT, load_yaml
+
+
+def encrypted_keys(path: Path) -> dict:
+    """SOPS keeps YAML keys in plaintext; return the document minus its `sops:` block.
+    Key parity therefore needs no decryption (and no master key)."""
+    doc = load_yaml(path)
+    doc.pop("sops", None)
+    return doc
 
 PARTIAL = {"network/overrides.example.yaml": "network/overrides.yaml",
            "inventory/hosts.example.yaml": "inventory/hosts.yaml"}
@@ -41,7 +49,7 @@ def pairs(public: Path) -> list[tuple[str, str, str]]:
     return out
 
 
-def check(private: Path, public: Path = PUBLIC_ROOT, decrypt=sops_decrypt) -> tuple[list[str], list[str]]:
+def check(private: Path, public: Path = PUBLIC_ROOT, decrypt=encrypted_keys) -> tuple[list[str], list[str]]:
     """Return (errors, notes)."""
     errors, notes = [], []
     for ex_rel, priv_rel, kind in pairs(public):

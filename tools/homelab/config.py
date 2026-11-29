@@ -52,7 +52,9 @@ def sops_decrypt(path: Path) -> Any:
             check=True, capture_output=True, text=True,
         ).stdout
     except subprocess.CalledProcessError as e:
-        raise ConfigError(f"sops could not decrypt {path}: {e.stderr.strip()}") from e
+        hint = ("" if os.environ.get("SOPS_AGE_KEY_FILE") else
+                "\n  hint: run it as `tools/with-master-key.sh <command>` (asks for the master passphrase once)")
+        raise ConfigError(f"sops could not decrypt {path}: {e.stderr.strip().splitlines()[0]}{hint}") from e
     return yaml.safe_load(out) or {}
 
 
@@ -109,5 +111,6 @@ def load_network(src: Sources) -> dict:
         "secrets": {
             "vyos": src.secrets("network/vyos/secrets"),
             "switch": src.secrets("network/switch/secrets"),
+            "automation_ssh": src.secrets("network/automation-ssh"),
         },
     }

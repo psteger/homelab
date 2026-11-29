@@ -1,0 +1,4 @@
+# Placeholder for homelab-private/network/automation-ssh.sops.yaml (PLAN.md §5, D29).
+# The key Stage B and the network reconciler use to SSH to the router and switch.
+private_key: CHANGEME-openssh-private-key
+public_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMxVSL414O+XTEho+Z65QayiICZf/jstZJlk/qAd/mDV automation"   # throwaway PUBLIC key  gitleaks:allow

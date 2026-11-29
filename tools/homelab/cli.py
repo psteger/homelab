@@ -2,9 +2,11 @@
 
   uv run homelab render vyos   [--examples | --private PATH] [--out DIR]
   uv run homelab render switch [--examples | --private PATH] [--out FILE]
+  uv run homelab render switch-baseline --examples   # Phase 0 serial-console paste
   uv run homelab check firewall [--examples | --private PATH]
   uv run homelab check parity  [--private PATH]
   uv run homelab check all --examples          # what CI runs
+  uv run homelab secrets init [--private PATH] # create encrypted secret files (generated + TODOs)
 
 Without --examples, the private repo is --private, $HOMELAB_PRIVATE, or ../homelab-private,
 and secrets are decrypted with sops (needs your master or cluster key).
@@ -16,7 +18,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from . import fwcheck, parity, render_switch, render_vyos
+from . import fwcheck, parity, render_switch, render_vyos, secrets_init
 from .config import PUBLIC_ROOT, ConfigError, Sources, load_network, load_yaml
 
 
@@ -35,6 +37,9 @@ def _write_vyos(r: render_vyos.Rendered, out: Path) -> None:
 
 def cmd_render(a) -> int:
     model = load_network(_sources(a))
+    if a.target == "switch-baseline":
+        print(render_switch.baseline(model), end="")
+        return 0
     if a.target == "vyos":
         r = render_vyos.render(model)
         out = Path(a.out or PUBLIC_ROOT / "rendered/vyos")
@@ -83,6 +88,13 @@ def cmd_check(a) -> int:
     return rc
 
 
+def cmd_secrets(a) -> int:
+    src = Sources.from_args(a.private, False)
+    for line in secrets_init.init(src.private):
+        print(line)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="homelab", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -93,10 +105,15 @@ def main(argv: list[str] | None = None) -> int:
         g.add_argument("--private", help="path to a homelab-private checkout")
 
     r = sub.add_parser("render")
-    r.add_argument("target", choices=["vyos", "switch"])
+    r.add_argument("target", choices=["vyos", "switch", "switch-baseline"])
     r.add_argument("--out")
     src_args(r)
     r.set_defaults(func=cmd_render)
+
+    si = sub.add_parser("secrets", help="create private secret files (generated values + TODOs), encrypted")
+    si.add_argument("action", choices=["init"])
+    si.add_argument("--private")
+    si.set_defaults(func=cmd_secrets)
 
     c = sub.add_parser("check")
     c.add_argument("what", choices=["firewall", "parity", "all"])
