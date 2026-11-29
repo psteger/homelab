@@ -188,10 +188,12 @@ def main() -> int:
         check("Stage B marker cleared", "router-done" in sh("ls /config/homelab/"))
         rs = sh("sudo podman ps --format '{{.Names}}' | sort | tr '\\n' ' '")
         check("Pi-hole container running", "pihole" in rs, rs)
-        # Tailscale can't authenticate with the example's placeholder auth key, so it restarts
-        # in a loop here; on the router it runs with the real key. Check it's defined and started.
-        rs = sh("sudo podman ps -a --format '{{.Names}}' | sort | tr '\\n' ' '")
-        check("Tailscale container created (example auth key can't log in)", "tailscale" in rs, rs)
+        # Tailscale can't authenticate with the example's placeholder auth key, so its unit ends
+        # failed here; on the router it runs with the real key. Check it started and got as far
+        # as the login, which proves image, network and DNS.
+        rs = sh("sudo journalctl -u vyos-container-tailscale --no-pager | grep -c 'failed to auth tailscale'")
+        check("Tailscale container started and reached the login (placeholder key rejected)",
+              re.search(r"^[1-9]\d*\s*$", rs, re.M) is not None, rs)
         # By file name: typing the render id here would put it in the journal (sudo logs commands)
         found = sh("sudo find /config /home /root /var /tmp /opt /etc /usr/lib/live/mount/persistence "
                    "\\( -name base.cmds -o -name full.cmds -o -name router.age \\) 2>/dev/null | head -5")

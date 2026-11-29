@@ -888,6 +888,7 @@ If there's no WAN lease at CP1: power-cycle the ONT, then enable the Calix-MAC f
 | ~~Stage A: apply the rendered `set` commands in the live session, then `install image` copying the running config~~ | **Resolved in the VM (D34):** works; the installer's password and console rewrites must be disabled for the installed config to equal the render |
 | The `EFI/debian/grub.cfg` fix on the M720q firmware (NVMe boot with the stick still in) | Phase 3, first boot from NVMe |
 | Whether reloading ixgbe in the pre-config boot script keeps the interface names on the M720q (VyOS names interfaces after that script runs) | Phase 3, first boot from NVMe |
+| Tailscale after a failed start: VyOS's unit hits systemd's start limit and stays `failed` (seen in the VM with a placeholder key). Check whether a boot before WAN is up does the same with the real key; if so, render `restart` / add a reconciler health check that restarts it | Phase 3 |
 | Offline router images: a `podman save`/`load` round trip loses the registry digest the config pins; Stage B pulls over WAN for now | Phase 2 rehearsal |
 | VyOS container `cpu-quota`/capabilities syntax and image-pull behavior on the pinned rolling build | Phase 2 VM rehearsal |
 | Whether AF_PACKET on the 82599 LAN NIC reports VLAN IDs with hardware VLAN stripping on | Phase 6.6 |
