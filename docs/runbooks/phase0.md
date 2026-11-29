@@ -49,7 +49,7 @@ age-encrypted tarball. Check in the summary that **only media** lives on the HDD
 
 Then copy the **old WireGuard server private key** into the router secrets
 (it's in the dump under `etc/wireguard/`, or read it on the VM):
-`sops edit $PRIV/network/vyos/secrets.sops.yaml` → `wireguard_private_key`.
+`tools/with-master-key.sh sops edit $PRIV/network/vyos/secrets.sops.yaml` → `wireguard_private_key`.
 Also set `wireguard.address` in `overrides.yaml` to the old server tunnel address.
 
 ## 5. R720
@@ -60,7 +60,7 @@ Also set `wireguard.address` in `overrides.yaml` to the old server tunnel addres
 - BIOS: AC power recovery **off**.
 - Record drive sizes/counts and the boot device in `$PRIV/inventory/notes.md`.
 - iDRAC MAC → `$PRIV/inventory/hosts.yaml` as `r720-idrac` (vlan: mgmt).
-- IPMI user/password → `sops edit $PRIV/power/secrets.sops.yaml` (`ipmi_user`, `ipmi_password`).
+- IPMI user/password → `tools/with-master-key.sh sops edit $PRIV/power/secrets.sops.yaml` (`ipmi_user`, `ipmi_password`; the file already exists with TODOs).
 
 ## 6. Switch baseline (serial console, ~5 min LAN outage for the reboot)
 
@@ -119,7 +119,7 @@ Record each NIC MAC → `$PRIV/inventory/hosts.yaml` as `talos-1/2/3` (vlan: ser
 
 - **Tailscale auth key:** admin console → Settings → Keys → *Generate auth key*
   (reusable: no; pre-approved: yes; tag: `tag:router`).
-  `sops edit $PRIV/network/vyos/secrets.sops.yaml` → `tailscale_authkey`.
+  `tools/with-master-key.sh sops edit $PRIV/network/vyos/secrets.sops.yaml` → `tailscale_authkey`.
 
 ## 10. Check
 

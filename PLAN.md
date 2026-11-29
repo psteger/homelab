@@ -1,6 +1,6 @@
 # Homelab Deployment Plan
 
-> **Status:** v2.3: design consensus after two rounds of external review, plus later additions (see §13) · **Last updated:** 2026-11-29
+> **Status:** v2.4: design consensus after two rounds of external review, plus later additions (see §13) · **Last updated:** 2026-11-29
 > **Scope:** Rebuild of the home network and servers so that a single USB stick plus two git repos can bring everything back from a defined starting state (§7.5).
 > This file is meant to live in the **public** `homelab` repo. Identifying details (MAC addresses, public IP, device inventories, usernames) belong in the **private** `homelab-private` repo and are never written here.
 
@@ -49,7 +49,7 @@ There's no 10G LAN client today: ICX copper ports are 1G, and the N97s and HP ha
 | D6 | Switch management | YAML → template → full FastIron config, **diff then push** over SSH, with a `reload after` safety timer | The Ansible ICX modules are largely unmaintained. Diff-first is safer |
 | D7 | Wi-Fi now | Orbis in AP mode on Trusted VLAN (`ap-stock` port role). **Optional:** OpenWrt 25.12.x on all three for VLAN-per-SSID (`ap-openwrt` role). Each unit gets the image for its **physical hardware** (the converted unit is an RBS50 → `netgear_rbs50`) | Stock/Voxel can't do VLANs. 25.12.6 images exist for RBR50 and RBS50 |
 | D8 | Wi-Fi later | Wi-Fi 7 APs on SFP+ ports (copper SFP+ modules + PoE injectors) | ICX copper ports are 1G only |
-| D9 | Kubernetes | **Talos**, 3 control-plane nodes that also run workloads, config via **talhelper** | Immutable, API-driven, all config in git |
+| D9 | Kubernetes | **Talos**, 3 control-plane nodes that also run workloads, config via **talosctl** patches (D30) | Immutable, API-driven, all config in git |
 | D10 | CNI / ingress | **Cilium** (kube-proxy replacement, LB IPAM + L2 announcements, Gateway API, cluster-wide network policy) | One component covers networking, load balancer IPs, ingress and egress control |
 | D11 | Cluster storage | Node-local volumes (**local-path-provisioner** on a Talos user volume) + **VolSync** (restic). NFS from HP for media | Lightest option for single-disk N97 nodes. Ceph and Longhorn are too heavy |
 | D12 | GitOps | **Flux** + **SOPS/age**. GitRepositories start pinned to the bootstrap commit, then move to `main` | Light, decrypts SOPS natively. Pinned-first handoff can't undo a just-proven config |
@@ -70,6 +70,10 @@ There's no 10G LAN client today: ICX copper ports are 1G, and the N97s and HP ha
 | D27 | Database backups | Each DB app: **dump → atomic publish → trigger VolSync** in one job. Failure or a stale dump means no backup and an alert | Live-file copies of SQLite/Postgres aren't consistent (local-path has no CSI snapshots) |
 | D28 | Router IDS | **Suricata, detect-only (never inline), as a VyOS container, toggled from git** (`network/vyos/suricata.yaml`, default **off**). Two profiles: `lite` for the i3-8100T, `full` after the i7-9700T upgrade. No automatic toggling | Inline IPS can't reach 8 Gbit on this hardware and would put the internet behind Suricata. Detect-only can't block or slow traffic, but packet capture still costs router CPU, so it's a deliberate per-PR choice. An auto-toggle would fight the reconciler's drift removal |
 | D29 | Secret placement | **Every `*.sops.yaml` lives in `homelab-private`**, at the same path it would have in `homelab`. The public repo has only `*.example.yaml` placeholders (same keys, dummy values) and **rejects** any SOPS or age file in pre-commit and CI. Kubernetes Secrets come from a private-repo Flux Kustomization (`secrets`) that app Kustomizations `dependsOn` | Public ciphertext can be harvested forever: one leaked age key would decrypt all history, including rotated secrets. SOPS also leaves key names (which services and credentials exist) in plaintext. Both repos are already pulled and merged, so the move costs almost nothing |
+| D30 | Talos config tooling | **`talosctl gen config` + multi-document patches** (`talos/patches`, `talos/nodes`), wrapped by `tools/talos-genconfig.sh`, which validates every node config with `talosctl validate --strict` | Talos 1.14 split the machine config into many documents; talhelper 3.1.17 can't parse them yet. talosctl always matches the pinned Talos version |
+| D31 | Tailscale networking | Tailscale runs on **its own container network** (`pod-tailscale`, 10.10.251.0/24) in the `vpn` zone, not host networking. WAN udp/41641 is forwarded to it | A zone member must exist at commit time; `tailscale0` only exists once the container runs, so it can't be zoned (it would also fail at boot). VyOS drops traffic from un-zoned interfaces, so this is the only way tailnet traffic gets the vpn policy |
+| D32 | Router-local access | Router SSH/API also from **trusted** and **vpn**, not only break-glass and Talos nodes. Router-originated traffic is allowed to every zone (`local_out`) | The workstation fallback (same `tools/` from a workstation, §11) needs SSH/API to the router; trusted already reaches mgmt. VyOS zone policy filters the router's own traffic too, and the plan treats router output as trusted |
+| D33 | Generated secrets | `homelab secrets init` creates every private secret file: random values where possible (console password + hash, API key, Pi-hole password, SNMP community, automation SSH key, Talos cluster secrets), `TODO: <where to get it>` where only the operator can supply them. Renderers refuse to run while any TODO remains | Plaintext is piped straight into sops (public recipients only), never written to disk. Rotate any value with `sops edit` |
 
 ---
 
@@ -155,6 +159,8 @@ The VyOS, ICX and OpenWrt templates all read this one file.
 - mgmt devices → DNS, NTP, DHCP (+ syslog if added).
 - Platform flows above.
 - Break-glass port → SSH/API.
+- trusted and vpn → SSH/API (D32), for the workstation fallback.
+- Router-originated traffic may reach every zone (D32).
 - Everything else to the router is dropped.
 
 **Other rules:**
@@ -295,7 +301,9 @@ USB stick (data partition "HOMELAB")
 ```
 homelab/
 ├── PLAN.md  README.md
-├── docs/runbooks/                            # switch baseline (serial), restore drills, cutover checklist, suricata toggle
+├── docs/runbooks/                            # phase0 (done), switch baseline (serial), restore drills, cutover checklist, suricata toggle
+├── pyproject.toml  uv.lock                   # `uv run homelab ...` (render, check, secrets, power)
+├── inventory/      hosts.example.yaml        # schema for homelab-private/inventory/hosts.yaml
 ├── .pre-commit-config.yaml  .gitleaks.toml   # rejects any *.sops.yaml / *.age (D29)
 ├── .github/workflows/ci.yaml                 # lint, render w/ *.example.yaml placeholders, secret scan, no-SOPS check
 ├── network/
@@ -307,9 +315,10 @@ homelab/
 │   └── firewall-invariants.yaml              # hand-written, NOT generated
 ├── bootstrap/
 │   ├── usb/        # custom VyOS ISO + data partition (Makefile: usb, usb-refresh)
-│   └── container/  # bootstrap image: talosctl, talhelper, flux, kubectl, helm, sops, age, renderers
-├── tools/          # render, diff/apply, vlan-probe, switch-baseline, handoff (shared with reconcilers)
-├── talos/          talconfig.yaml  talsecret.example.yaml  patches/
+│   └── container/  # bootstrap image: talosctl, flux, kubectl, helm, sops, age, renderers
+├── tools/          # homelab/ (Python: renderers, fwcheck, parity, k8s check, secrets init, power), vyos-vm-test.py,
+│                   # talos-genconfig.sh, age-keygen.sh, with-master-key.sh, inventory/ (+ later: diff/apply, vlan-probe, handoff)
+├── talos/          factory.yaml  patches/  nodes/  talenv.example.yaml     # talosctl-based (D30)
 ├── kubernetes/
 │   ├── flux/             # cluster entrypoint Kustomizations (incl. the GitRepository + `secrets` Kustomization for homelab-private)
 │   ├── infrastructure/   # cilium (+ network policies), cert-manager, local-path, volsync, monitoring, reconcilers
@@ -330,7 +339,8 @@ homelab-private/
 │   ├── vyos/secrets.sops.yaml                # mirrors homelab/network/vyos/
 │   ├── switch/secrets.sops.yaml
 │   └── openwrt/secrets.sops.yaml
-├── talos/talsecret.sops.yaml
+├── talos/talsecret.sops.yaml  talenv.sops.yaml
+├── network/automation-ssh.sops.yaml          # Stage B / reconciler SSH key
 ├── power/secrets.sops.yaml                   # IPMI
 ├── kubernetes/secrets/<namespace>/*.sops.yaml  # Secret manifests; applied by Flux Kustomization `secrets` with SOPS decryption
 ├── proxmox/  pbs/                            # *.sops.yaml: master-only provisioning secrets
@@ -366,7 +376,7 @@ homelab-private/
    1. **Switch:** render → diff → push the final config **without `write memory`**, with `reload after 00:45:00` armed. The operator sees a countdown. **→ CP2**
    2. **Verify:** `tools/vlan-probe` + independent invariants (automated, ~5 min), then human checks (DDNS, Tailscale, external WireGuard to the cutover test host). **→ CP3**
    3. **Commit point:** the operator types `commit-cutover` (see Phase 3).
-   4. **Talos:** nodes PXE-boot into maintenance mode → `talhelper genconfig` → `talosctl apply-config --insecure` per node → `talosctl bootstrap` → wait for the VIP and etcd health.
+   4. **Talos:** nodes PXE-boot into maintenance mode → `tools/talos-genconfig.sh` → `talosctl apply-config --insecure` per node → `talosctl bootstrap` → wait for the VIP and etcd health.
    5. **Cilium** via `helm template` (Talos runs with `cni: none` and kube-proxy disabled).
    6. **Flux:** install, create the `sops-age` (cluster key) and deploy-key secrets. Create GitRepositories with **`ref.commit: <pinned SHA>`** and apply the root Kustomization.
    7. **Handoff:** once Flux reports Ready at the pinned commit and the platform checks pass, patch the GitRepositories to `ref.branch: main`. If Stage B has exited, the operator runs `tools/handoff --to-main`.
@@ -548,10 +558,12 @@ Each phase lists **entry** and **exit** criteria. Phases 0–2 have only the sho
 
 Tasks:
 - [ ] **Domain:** buy via Cloudflare Registrar. Create a zone-scoped API token (DNS edit) for DDNS and cert-manager.
-- [ ] **Repos and keys:**
-  - Create `homelab` (public) and `homelab-private` (private), with **secret-scanning push protection** on both.
-  - Generate the **cluster**, **master** and **offline backup** age keys. Set up `.sops.yaml` path rules in `homelab-private`, and pre-commit in both repos (the public one rejects SOPS/age files, D29).
-  - Store the backup key offline.
+- [x] **Repos and keys** (2026-11-29):
+  - [x] Create `homelab` (public) and `homelab-private` (private). Push protection is on for the public repo; GitHub doesn't offer it on personal private repos, so pre-commit + CI (gitleaks over full history) guard the private one.
+  - [x] Generate the **cluster**, **master** and **offline backup** age keys (`tools/age-keygen.sh`). `.sops.yaml` path rules in `homelab-private`; pre-commit in both repos (the public one rejects SOPS/age files, D29).
+  - [x] Store the backup key offline.
+  - [x] Generated secrets created (D33); operator TODOs are listed by `homelab render`.
+- Step-by-step for everything below: `docs/runbooks/phase0.md`.
 - [ ] **Calix inventory** (it's the live router today): port forwards, DHCP reservations, DNS settings. Note where its status page shows the WAN IP (needed for rollback).
 - [ ] **Slate AX:**
   - Record its WireGuard endpoint, **AllowedIPs**, DNS and routes → private repo.
@@ -594,15 +606,13 @@ Tasks:
 
 **Entry:** Phase 0 complete.
 
-- [ ] Write `network/vlans.yaml`, the VyOS and switch templates, and `tests/firewall-invariants.yaml` (by hand). Render locally and **diff the switch config against its running config**.
-- [ ] Validate the rendered VyOS config in a **VyOS VM**: it should commit cleanly.
+- [x] Write `network/vlans.yaml`, the VyOS and switch renderers (`tools/homelab`), and `tests/firewall-invariants.yaml` (by hand: 87 router probes, checked against the rendered commands by an independent parser; mutation tests prove injected holes are caught).
+- [ ] Render with real values and **diff the switch config against its running config** (needs the Phase 0 port map and baseline).
+- [x] Validate the rendered VyOS config in a **VyOS VM** (`tools/vyos-vm-test.py`, pinned 2026.11.26-0016-rolling): both commits accepted, images pulled, containers running, idempotent re-apply clean. Re-run with the real config once its TODOs are filled in.
 - [ ] **First-SSH-path test:** boot VyOS live on the M720q with a **LAN-only** config (VLAN 10 sub-interface on SFP+ #2, no WAN). SSH to 10.10.10.2 with the exact key, port and VLAN Stage B will use.
 - [ ] Build `tools/vlan-probe`: per VLAN, create a sub-interface on the `test-trunk` port, check the DHCP lease (subnet, gateway, DNS), then check the expected reachability, plus the independent invariants.
-- [ ] Write `talos/talconfig.yaml`:
-  - Image Factory schematic with `siderolabs/intel-ucode` + `siderolabs/i915`.
-  - VIP `.10`, `allowSchedulingOnControlPlanes: true`, `cni: none`, kube-proxy off.
-  - A user volume for local-path.
-- [ ] Write the Flux tree (infrastructure only to start). Set up CI: lint, render with placeholder secrets, gitleaks.
+- [x] Write the Talos config (`talos/`, D30): Image Factory schematic with `siderolabs/intel-ucode` + `siderolabs/i915`; VIP `.10`; control-plane taint removed; Flannel removed and kube-proxy off; EPHEMERAL capped at 80 GiB plus a local-path user volume. Validated with `talosctl validate --strict` in CI.
+- [x] Write the Flux tree (infrastructure only to start). CI: pre-commit, gitleaks over history, unit + mutation tests, render with placeholder secrets, firewall invariants, Talos validation, `kustomize build` + kubeconform + `helm template` of every HelmRelease.
 - [ ] Build the bootstrap container and the custom ISO. **Write the USB.** Test Stage A in a VM.
 - [ ] **GitHub-outage rehearsal** (VM or spare hardware), on the pinned versions with **empty node caches**:
   - Block github.com and ghcr.io at Pi-hole and the firewall.
@@ -863,6 +873,11 @@ If there's no WAN lease at CP1: power-cycle the ONT, then enable the Calix-MAC f
 | Which Orbi is the converted RBS50; which units can be wired | Before Phase 10 |
 | Full image inventory and how far bootstrap gets without GitHub/ghcr | Phase 2 rehearsal |
 | VolSync behavior with retention disabled on the pinned version | Phase 8 |
+| ~~VyOS container syntax and image-pull behaviour on the pinned build~~ | **Resolved in the VM:** tag@digest images pull and commit; NTP admits one IPv4 listen-address; router output needs zone policy; container MACs must be pinned for idempotency |
+| How FastIron 08.0.30 shows the default VLAN after `default-vlan-id 999` (its name in running-config), so the rendered config diffs cleanly | Phase 0 switch baseline |
+| `ip ssh pub-key-file` import path on 08.0.30 (TFTP or other) | Phase 0 switch baseline |
+| Source and pin for an HTTPS-capable `ipxe.efi` in the router's TFTP directory | Phase 5 |
+| Stage A: apply the rendered `set` commands in the live session, then `install image` copying the running config (no hand-written config.boot) | Phase 2 Stage A VM test |
 | VyOS container `cpu-quota`/capabilities syntax and image-pull behavior on the pinned rolling build | Phase 2 VM rehearsal |
 | Whether AF_PACKET on the 82599 LAN NIC reports VLAN IDs with hardware VLAN stripping on | Phase 6.6 |
 | GP1100X identity values and community reports for Calix OLTs | Before buying an XGS-PON stick (Phase 11) |
@@ -877,4 +892,5 @@ If there's no WAN lease at CP1: power-cycle the ONT, then enable the Calix-MAC f
 | v2 | 2026-11-28 | Two rounds of external LLM review, consensus reached. Changes: final switch mgmt path set in Phase 0 + LAN-only SSH entry test; narrow platform flows, router-local policy and Cilium egress policy with negative/DNS tests; hand-written firewall invariants; checkpointed cutover with commit point and 45-min bounded switch window with baseline proof; Slate AX AllowedIPs/DNS/re-resolution prep and a named-service tunnel test; `ap-stock`/`ap-openwrt` port roles; pinned SHA pair + pinned-first Flux handoff; recovery scope; GitHub/ghcr outage rehearsal; `restic copy` replacing rsync; restore drills with HP staging offline (record + file, Immich photo); dedicated HDD-A backup partition; PBS co-installed on the HP host; append-only rest-server, one repo per PVC, HP-local forget/prune; dump-gated DB backups; split cluster/master keys + credential-holder table; push protection; VyOS `save` after confirm; apply-mode gate with reboot test; reboot-safe OpenWrt watchdog; three-number throughput reporting |
 | v2.1 | 2026-11-28 | Calix retirement made explicit: fallback only until the commit point, unplugged at commit, optional 7-day shelf soak, then removed |
 | v2.2 | 2026-11-29 | D28: Suricata detect-only on the router as a git toggle (default off, `lite`/`full` profiles, §4.5, Phase 6.6). VictoriaLogs added. i7-9700T upgrade path (Phase 11). GP1100X XGS-PON research item |
+| v2.4 | 2026-11-29 | Implementation pass: network renderers, independent firewall-invariant checker, VyOS VM validation, Talos (D30), Flux tree, power reconciler, Phase 0 runbook and tooling. D30-D33 come from what the VM and tooling surfaced |
 | v2.3 | 2026-11-29 | D29: all encrypted secrets moved to `homelab-private` (mirrored paths); public repo holds `*.example.yaml` placeholders and rejects SOPS/age files; Flux `secrets` Kustomization from the private repo; key-parity check |
