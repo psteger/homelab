@@ -26,8 +26,9 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-TALOSCTL="${TALOSCTL:-talosctl}"
-command -v "$TALOSCTL" >/dev/null || { echo "talosctl not found (set TALOSCTL)" >&2; exit 1; }
+CACHE_BIN="${XDG_CACHE_HOME:-$HOME/.cache}/homelab-bin"
+TALOSCTL="${TALOSCTL:-$(command -v talosctl || echo "$CACHE_BIN/talosctl")}"
+[[ -x "$TALOSCTL" ]] || { echo "talosctl not found (run tools/fetch-clis.sh, or set TALOSCTL)" >&2; exit 1; }
 want=$(awk '/^version:/{print $2}' "$TD/factory.yaml")
 have=$("$TALOSCTL" version --client --short 2>/dev/null | awk '/Talos/{print $2}')
 [[ "$have" == "$want" ]] || { echo "talosctl is $have but factory.yaml pins $want" >&2; exit 1; }

@@ -26,10 +26,13 @@ CRD_SCHEMAS = "https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.G
 SKIP_KINDS = "CustomResourceDefinition"
 
 
+CACHE_BIN = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "homelab-bin"
+
+
 def tool(name: str) -> str:
-    p = os.environ.get(name.upper()) or shutil.which(name)
+    p = os.environ.get(name.upper()) or shutil.which(name) or shutil.which(name, path=str(CACHE_BIN))
     if not p:
-        raise ConfigError(f"{name} not found (install it or set {name.upper()}=/path)")
+        raise ConfigError(f"{name} not found (run tools/fetch-clis.sh, or set {name.upper()}=/path)")
     return p
 
 

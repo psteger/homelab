@@ -877,6 +877,7 @@ If there's no WAN lease at CP1: power-cycle the ONT, then enable the Calix-MAC f
 | How FastIron 08.0.30 shows the default VLAN after `default-vlan-id 999` (its name in running-config), so the rendered config diffs cleanly | Phase 0 switch baseline |
 | `ip ssh pub-key-file` import path on 08.0.30 (TFTP or other) | Phase 0 switch baseline |
 | Source and pin for an HTTPS-capable `ipxe.efi` in the router's TFTP directory | Phase 5 |
+| Whether Cilium sees the Talos link alias (`lan0`) as an interface name; until confirmed, the L2 announcement policy matches `^(en\|eth).*` | Phase 6 |
 | Stage A: apply the rendered `set` commands in the live session, then `install image` copying the running config (no hand-written config.boot) | Phase 2 Stage A VM test |
 | VyOS container `cpu-quota`/capabilities syntax and image-pull behavior on the pinned rolling build | Phase 2 VM rehearsal |
 | Whether AF_PACKET on the 82599 LAN NIC reports VLAN IDs with hardware VLAN stripping on | Phase 6.6 |

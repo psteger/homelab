@@ -11,6 +11,8 @@ apiVersion: cilium.io/v2alpha1
 kind: CiliumL2AnnouncementPolicy
 metadata: { name: servers }
 spec:
-  interfaces: ["^lan0$"]           # Talos link alias (talos/nodes/*.yaml)
+  # Kernel interface names. Matches enp*/eno*/eth*; a Talos LinkAliasConfig name (lan0)
+  # may not be visible to Cilium as an interface name (PLAN.md open items, Phase 6).
+  interfaces: ["^(en|eth).*"]
   loadBalancerIPs: true
   externalIPs: false

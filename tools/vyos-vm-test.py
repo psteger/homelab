@@ -77,7 +77,7 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     g = ap.add_mutually_exclusive_group()
     g.add_argument("--examples", action="store_true", default=True)
-    g.add_argument("--private")
+    g.add_argument("--private", help="homelab-private path; run under tools/with-master-key.sh")
     ap.add_argument("--keep-open", action="store_true", help="drop into the VM console at the end")
     ap.add_argument("--run", action="append", default=[], help="extra shell command to run and print after the checks (repeatable)")
     a = ap.parse_args()
@@ -94,7 +94,9 @@ def main() -> int:
     deletes = ["delete service", "delete nat", "delete firewall", "delete container", "delete interfaces",
                "delete system name-server"]
 
-    share = Path(tempfile.mkdtemp(prefix="vyos-vm-"))
+    # The share holds the rendered commands (real secrets in --private mode): tmpfs, shredded on exit.
+    share = Path(tempfile.mkdtemp(prefix="vyos-vm-", dir=os.environ.get("XDG_RUNTIME_DIR") or "/dev/shm"))
+    private_mode = a.private is not None
     (share / "base.vsh").write_text(script(base, deletes))
     (share / "containers.vsh").write_text(script(containers, []))
     (share / "compare.vsh").write_text(
@@ -201,7 +203,15 @@ def main() -> int:
     finally:
         vm.terminate(force=True)
         log.close()
-        print(f"console log: {share / 'console.log'}")
+        if private_mode:
+            subprocess.run(f"find {share} -type f -exec shred -u {{}} +", shell=True, check=False)
+            shutil.rmtree(share, ignore_errors=True)
+            print("share dir and console log shredded (real config)")
+        else:
+            keep = Path(tempfile.gettempdir()) / "vyos-vm-console.log"
+            shutil.copy(share / "console.log", keep)
+            shutil.rmtree(share, ignore_errors=True)
+            print(f"console log: {keep}")
     print("RESULT:", "PASS" if ok else "FAIL")
     return 0 if ok else 1
 

@@ -17,6 +17,7 @@ and secrets are decrypted with sops (needs your master or cluster key).
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
@@ -37,6 +38,15 @@ def _write_vyos(r: render_vyos.Rendered, out: Path) -> None:
         f.write_text(content)
 
 
+def _default_out(a, rel: str) -> Path:
+    """Example renders go to ./rendered (CI artifact). Real renders contain secrets in
+    plaintext, so they go to tmpfs ($XDG_RUNTIME_DIR), never to persistent disk."""
+    if getattr(a, "examples", False):
+        return PUBLIC_ROOT / "rendered" / rel
+    base = os.environ.get("XDG_RUNTIME_DIR") or "/dev/shm"
+    return Path(base) / "homelab-rendered" / rel
+
+
 def cmd_render(a) -> int:
     model = load_network(_sources(a))
     if a.target == "switch-baseline":
@@ -44,12 +54,14 @@ def cmd_render(a) -> int:
         return 0
     if a.target == "vyos":
         r = render_vyos.render(model)
-        out = Path(a.out or PUBLIC_ROOT / "rendered/vyos")
+        out = Path(a.out) if a.out else _default_out(a, "vyos")
         _write_vyos(r, out)
         print(f"wrote {out}/commands.vyos ({len(r.commands)} commands) and {len(r.files)} file(s)")
+        if not a.examples:
+            print("  (contains secrets in plaintext: tmpfs only; it disappears at logout/reboot)")
     else:
         text = render_switch.render(model)
-        out = Path(a.out or PUBLIC_ROOT / "rendered/switch/icx6610.cfg")
+        out = Path(a.out) if a.out else _default_out(a, "switch/icx6610.cfg")
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(text)
         print(f"wrote {out} ({len(text.splitlines())} lines)")

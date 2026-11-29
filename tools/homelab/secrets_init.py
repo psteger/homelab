@@ -69,7 +69,8 @@ def _talsecret() -> dict:
     """Talos cluster secrets (CA keys, tokens) from `talosctl gen secrets`, via tmpfs."""
     import os
     import tempfile
-    talosctl = os.environ.get("TALOSCTL") or shutil.which("talosctl")
+    cache = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "homelab-bin" / "talosctl"
+    talosctl = os.environ.get("TALOSCTL") or shutil.which("talosctl") or (str(cache) if cache.exists() else None)
     if not talosctl:
         raise ConfigError("talosctl not found (set TALOSCTL) - needed for talos/talsecret")
     d = tempfile.mkdtemp(dir="/dev/shm" if Path("/dev/shm").is_dir() else None)
