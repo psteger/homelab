@@ -17,3 +17,10 @@ hosts:
   orbi-3:         { vlan: mgmt,    mac: "00:00:5e:00:53:32" }
   # Devices without a fixed name in vlans.yaml need an explicit ip:
   # printer:      { vlan: trusted, mac: "00:00:5e:00:53:40", ip: 10.10.20.40 }
+
+# The router's install disk, as `lsblk -o MODEL,SERIAL` shows it on the M720q (Phase 0
+# inventory). Stage A refuses to install unless exactly one disk matches. Leave empty only
+# if the router has a single internal disk.
+router:
+  install_disk: {}
+  # install_disk: { serial: "S4EVNX0N123456" }

@@ -23,6 +23,7 @@ import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import render_vyos
 from .config import ConfigError
 
 # VYATTA_PAGER=cat: `compare` otherwise pipes into a pager, which hangs without a terminal.
@@ -39,6 +40,7 @@ class Target:
     api_url: str | None = None          # e.g. https://10.10.30.1 (reachability check from the job)
     api_key: str | None = None
     known_hosts: Path = Path.home() / ".local/state/homelab/known_hosts"
+    strict_host_key: bool = False       # True: the router's key must already be in known_hosts (cluster jobs)
 
 
 @dataclass
@@ -53,14 +55,20 @@ class VyosApplier:
         self.t = t
         self.confirm_minutes = confirm_minutes
         self.log = log
-        t.known_hosts.parent.mkdir(parents=True, exist_ok=True)
+        if t.strict_host_key:
+            if not t.known_hosts.is_file() or not t.known_hosts.read_text().strip():
+                raise ConfigError(f"no pinned router host key in {t.known_hosts} "
+                                  "(add it: ssh-keyscan -t ed25519 <router> >> that file, then commit)")
+        else:
+            t.known_hosts.parent.mkdir(parents=True, exist_ok=True)
 
     # -- transport -------------------------------------------------------------------
 
     def ssh(self, script: str, timeout: int = 600) -> str:
         cmd = ["ssh", "-i", str(self.t.key_file), "-p", str(self.t.port),
                "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", "ConnectTimeout=15",
-               "-o", f"UserKnownHostsFile={self.t.known_hosts}", "-o", "StrictHostKeyChecking=accept-new",
+               "-o", f"UserKnownHostsFile={self.t.known_hosts}",
+               "-o", f"StrictHostKeyChecking={'yes' if self.t.strict_host_key else 'accept-new'}",
                f"{self.t.user}@{self.t.host}", "vbash -s"]
         r = subprocess.run(cmd, input=script, capture_output=True, text=True, timeout=timeout)
         if r.returncode not in (0, 1):   # vbash returns 1 after `exit discard`
@@ -102,7 +110,7 @@ class VyosApplier:
         for path, content in files.items():
             script += f"sudo mkdir -p {shlex.quote(os.path.dirname(path))}\n"
             script += f"sudo tee {shlex.quote(path)} >/dev/null <<'HOMELAB_EOF'\n{content.rstrip()}\nHOMELAB_EOF\n"
-            if path.endswith(".sh"):
+            if render_vyos.executable(path):
                 script += f"sudo chmod 755 {shlex.quote(path)}\n"
         self.ssh(script)
         images = sorted({m.group(1) for c in render for m in [re.search(r"^set container name \S+ image '([^']+)'", c)] if m})
@@ -118,6 +126,8 @@ class VyosApplier:
         out = self.ssh(self.candidate_script(render, self.running(),
                                              f"commit-confirm {self.confirm_minutes} no-prompt\nexit\n"), timeout=1200)
         if re.search(r"Commit failed|\[\[.*\]\] failed", out):
+            # commit-confirm arms its reload timer before committing: disarm it (nothing applied)
+            self.ssh(HEADER + "configure\nconfirm\nexit\n")
             raise ConfigError("commit failed (nothing applied):\n" + out.strip()[-1500:])
 
     def health(self, pihole: str) -> list[str]:

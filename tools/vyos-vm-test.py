@@ -151,7 +151,7 @@ def main() -> int:
     images = sorted({re.search(r"image '([^']+)'", c).group(1) for c in containers if " image " in c})
     vols = sorted({re.search(r"source '([^']+)'", c).group(1) for c in containers if "volume" in c and " source " in c})
     deletes = ["delete service", "delete nat", "delete firewall", "delete container", "delete interfaces",
-               "delete system name-server"]
+               "delete system name-server", "delete system console"]
 
     # The share holds the rendered commands (real secrets in --private mode): tmpfs, shredded on exit.
     share = Path(tempfile.mkdtemp(prefix="vyos-vm-", dir=os.environ.get("XDG_RUNTIME_DIR") or "/dev/shm"))
@@ -164,6 +164,8 @@ def main() -> int:
     files_sh = ["#!/bin/sh", "set -e"] + [f"mkdir -p {v}" for v in vols]
     for path, content in r.files.items():
         files_sh += [f"mkdir -p {os.path.dirname(path)}", f"cat > {path} <<'HOMELAB_EOF'", content.rstrip("\n"), "HOMELAB_EOF"]
+        if render_vyos.executable(path):
+            files_sh.append(f"chmod 755 {path}")
     (share / "files.sh").write_text("\n".join(files_sh) + "\n")
     for i, extra in enumerate(a.run):        # long lines garble on the serial console: run from files
         (share / f"run{i}.sh").write_text(extra + "\n")

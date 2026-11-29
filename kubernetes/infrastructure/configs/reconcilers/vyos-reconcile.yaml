@@ -1,0 +1,88 @@
+# VyOS reconciler (PLAN.md D15, §8.1): every 10 minutes, render the router config from main
+# and run the same apply path as a workstation: full-replace diff → commit-confirm → health →
+# confirm + save, rolling back by itself on failure.
+#
+# Apply-mode gate: starts in dry-run (diff only, logged). Set VYOS_RECONCILE_MODE=apply in
+# cluster-settings (homelab-private) once the dry-run diffs have been clean for a while.
+# The router's SSH host key is pinned: homelab-private/network/router-known-hosts
+# (ssh-keyscan -t ed25519 10.10.30.1 after Stage B); the job refuses to run without it.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: vyos-reconcile
+  namespace: reconcilers
+spec:
+  schedule: "*/10 * * * *"
+  concurrencyPolicy: Forbid          # never two applies at once
+  startingDeadlineSeconds: 300
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 5
+  jobTemplate:
+    spec:
+      backoffLimit: 0                # a failed apply has already rolled back; wait for the next run
+      activeDeadlineSeconds: 1500    # image pulls + commit-confirm window + health checks
+      ttlSecondsAfterFinished: 86400
+      template:
+        metadata:
+          labels: { app.kubernetes.io/name: vyos-reconcile }
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
+            fsGroup: 10001
+            seccompProfile: { type: RuntimeDefault }
+          initContainers:
+            - name: checkout
+              image: ${TOOLS_IMAGE:=ghcr.io/psteger/homelab-tools:main}
+              command: [/bin/sh, -ec]
+              args:
+                - |
+                  install -d -m 700 /tmp/home
+                  install -m 600 /deploy-key/identity /tmp/home/deploy-key
+                  git clone --quiet --depth 1 https://github.com/psteger/homelab.git /work/homelab
+                  GIT_SSH_COMMAND="ssh -i /tmp/home/deploy-key -o IdentitiesOnly=yes -o UserKnownHostsFile=/deploy-key/known_hosts -o StrictHostKeyChecking=yes" \
+                    git clone --quiet --depth 1 git@github.com:psteger/homelab-private.git /work/homelab-private
+                  rm -f /tmp/home/deploy-key
+                  git -C /work/homelab log -1 --format='public  %H %s'
+                  git -C /work/homelab-private log -1 --format='private %H'
+              env:
+                - { name: HOME, value: /tmp/home }
+              securityContext: &restricted
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities: { drop: [ALL] }
+              volumeMounts:
+                - { name: work, mountPath: /work }
+                - { name: tmp, mountPath: /tmp }
+                - { name: deploy-key, mountPath: /deploy-key, readOnly: true }
+          containers:
+            - name: reconcile
+              image: ${TOOLS_IMAGE:=ghcr.io/psteger/homelab-tools:main}
+              args:
+                - apply
+                - vyos
+                - --mode
+                - ${VYOS_RECONCILE_MODE:=dry-run}
+                - --known-hosts
+                - /work/homelab-private/network/router-known-hosts
+              env:
+                - { name: HOME, value: /tmp/home }
+                - { name: SOPS_AGE_KEY_FILE, value: /sops-age/age.agekey }
+              securityContext: *restricted
+              resources:
+                requests: { cpu: 50m, memory: 128Mi }
+                limits: { memory: 512Mi }
+              volumeMounts:
+                - { name: work, mountPath: /work, readOnly: true }
+                - { name: tmp, mountPath: /tmp }
+                - { name: sops-age, mountPath: /sops-age, readOnly: true }
+          volumes:
+            - { name: work, emptyDir: {} }
+            - { name: tmp, emptyDir: { medium: Memory, sizeLimit: 64Mi } }   # the decrypted SSH key lands here
+            - name: deploy-key
+              secret: { secretName: homelab-private-deploy-key, defaultMode: 0440 }
+            - name: sops-age
+              secret: { secretName: sops-age, defaultMode: 0440 }

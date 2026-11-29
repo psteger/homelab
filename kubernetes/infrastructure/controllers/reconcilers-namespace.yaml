@@ -1,0 +1,11 @@
+# Network/power reconcilers (PLAN.md D15). This namespace keeps the pod path to the router and
+# mgmt (network-policy.yaml exempts it). Stage B creates its two secrets next to Flux's:
+#   sops-age                     age.agekey: the cluster age key (decrypts network/ secrets)
+#   homelab-private-deploy-key   identity, known_hosts: read-only deploy key for homelab-private
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: reconcilers
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/warn: restricted

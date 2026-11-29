@@ -8,3 +8,4 @@ resources:
   - cluster-issuer.yaml
   - gateway.yaml
   - monitoring-scrapes.yaml
+  - reconcilers/vyos-reconcile.yaml

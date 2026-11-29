@@ -45,9 +45,15 @@ def docs(text: str) -> list[dict]:
 
 
 def substitute(text: str, values: dict) -> tuple[str, list[str]]:
-    """Mimic Flux postBuild substitution (${VAR}); report variables with no value."""
-    missing = sorted({m for m in re.findall(r"\$\{([A-Z0-9_]+)\}", text) if m not in values})
-    return re.sub(r"\$\{([A-Z0-9_]+)\}", lambda m: str(values.get(m.group(1), m.group(0))), text), missing
+    """Mimic Flux postBuild substitution (${VAR}, ${VAR:=default}); report variables with no value."""
+    pat = re.compile(r"\$\{([A-Z0-9_]+)(?::=([^}]*))?\}")
+    missing = sorted({m.group(1) for m in pat.finditer(text) if m.group(1) not in values and m.group(2) is None})
+
+    def sub(m: re.Match) -> str:
+        if m.group(1) in values:
+            return str(values[m.group(1)])
+        return m.group(2) if m.group(2) is not None else m.group(0)
+    return pat.sub(sub, text), missing
 
 
 def check(root: Path = PUBLIC_ROOT) -> list[str]:

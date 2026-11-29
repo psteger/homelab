@@ -59,3 +59,12 @@ jobs:
         with:
           name: rendered-examples
           path: rendered/
+
+  tools-image:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build the tools image (every download checksum-verified)
+        run: docker build -f bootstrap/container/Containerfile -t homelab-tools:ci .
+      - name: Run the checks from inside the image
+        run: docker run --rm -v "$PWD:/work/homelab:ro" homelab-tools:ci check firewall --examples

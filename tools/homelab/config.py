@@ -18,7 +18,9 @@ from typing import Any
 
 import yaml
 
-PUBLIC_ROOT = Path(__file__).resolve().parents[2]
+# The public checkout. In the tools container the code runs from the pinned checkout itself,
+# so this is normally the code's own repo; HOMELAB_PUBLIC overrides it.
+PUBLIC_ROOT = Path(os.environ.get("HOMELAB_PUBLIC") or Path(__file__).resolve().parents[2])
 
 
 class ConfigError(Exception):

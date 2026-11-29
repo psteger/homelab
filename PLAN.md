@@ -1,6 +1,6 @@
 # Homelab Deployment Plan
 
-> **Status:** v2.4: design consensus after two rounds of external review, plus later additions (see §13) · **Last updated:** 2026-11-29
+> **Status:** v2.5: design consensus after two rounds of external review, plus later additions (see §13) · **Last updated:** 2026-11-29
 > **Scope:** Rebuild of the home network and servers so that a single USB stick plus two git repos can bring everything back from a defined starting state (§7.5).
 > This file is meant to live in the **public** `homelab` repo. Identifying details (MAC addresses, public IP, device inventories, usernames) belong in the **private** `homelab-private` repo and are never written here.
 
@@ -43,7 +43,7 @@ There's no 10G LAN client today: ICX copper ports are 1G, and the N97s and HP ha
 |---|---|---|---|
 | D1 | Router OS | **VyOS rolling**, build pinned in git | Free, has git-friendly config, built-in containers, WireGuard, DDNS |
 | D2 | WAN | DHCP on the SFP+ port, untagged, IPv4 only. Calix MAC is a commented-out fallback (value in private repo) | Matches what the Calix uses today |
-| D3 | 82599 SFP quirk | Always boot with `ixgbe.allow_unsupported_sfp=1` | Does nothing if the module is accepted; prevents a dead WAN if it isn't |
+| D3 | 82599 SFP quirk | Always load ixgbe with `allow_unsupported_sfp=1`. Installed router: a rendered pre-config boot script in `/config/scripts` (survives image upgrades) | Does nothing if the module is accepted; prevents a dead WAN if it isn't |
 | D4 | DNS filtering | **Pi-hole v6** container on VyOS | Settings live in TOML (git-friendly). DNS stays up when the cluster is down |
 | D5 | Remote access | **WireGuard on VyOS**, moved from the Proxmox VM with the same keys, port and peers, plus **Tailscale** container (subnet router + exit node) | No Slate AX changes at cutover (Phase 0 prep allowed). Tailscale covers phones and laptops |
 | D6 | Switch management | YAML → template → full FastIron config, **diff then push** over SSH, with a `reload after` safety timer | The Ansible ICX modules are largely unmaintained. Diff-first is safer |
@@ -74,6 +74,7 @@ There's no 10G LAN client today: ICX copper ports are 1G, and the N97s and HP ha
 | D31 | Tailscale networking | Tailscale runs on **its own container network** (`pod-tailscale`, 10.10.251.0/24) in the `vpn` zone, not host networking. WAN udp/41641 is forwarded to it | A zone member must exist at commit time; `tailscale0` only exists once the container runs, so it can't be zoned (it would also fail at boot). VyOS drops traffic from un-zoned interfaces, so this is the only way tailnet traffic gets the vpn policy |
 | D32 | Router-local access | Router SSH/API also from **trusted** and **vpn**, not only break-glass and Talos nodes. Router-originated traffic is allowed to every zone (`local_out`) | The workstation fallback (same `tools/` from a workstation, §11) needs SSH/API to the router; trusted already reaches mgmt. VyOS zone policy filters the router's own traffic too, and the plan treats router output as trusted |
 | D33 | Generated secrets | `homelab secrets init` creates every private secret file: random values where possible (console password + hash, API key, Pi-hole password, SNMP community, automation SSH key, Talos cluster secrets), `TODO: <where to get it>` where only the operator can supply them. Renderers refuse to run while any TODO remains | Plaintext is piped straight into sops (public recipients only), never written to disk. Rotate any value with `sops edit` |
+| D34 | Stage A without a container or custom ISO | The **stock pinned ISO** boots as-is from the stick; a FAT32 `HOMELAB` partition is appended after it. `make usb` renders the router config on the workstation and stores it **age-encrypted** (master + backup) with a static `age` binary. Stage A decrypts it with the passphrase, commits the base render in the live session and drives VyOS's own installer (`vyos-install.py`). The installed config is the base render **without containers**; Stage B pulls the pinned images and applies the full render with commit-confirm | The live system has no sops, age or renderer, and the bootstrap container is only needed from the switch step on. Container images pulled live stay in the RAM overlay, and a container section without its image fails on first boot. A remastered ISO adds nothing the two typed lines don't, and is one more artifact to keep working |
 
 ---
 
@@ -246,14 +247,16 @@ suricata:
 ## 5. Secrets model
 
 ```
-USB stick (data partition "HOMELAB")
+USB stick = pinned VyOS ISO (unchanged) + FAT32 partition "HOMELAB"
+├── stage-a.sh, stage-b.sh, vyos-install.py, stage-b-login.sh
+├── bin/age                          ← static age (the live system has none), pinned in age.lock
 ├── age/master.key.age               ← master age identity, encrypted with your passphrase (age -p)
 ├── age/cluster.key.age              ← cluster age identity, encrypted to the master key
-├── deploy-keys/homelab-private.age  ← read-only GitHub deploy key, encrypted to the master key
+├── render/router.age                ← router render (base + full commands, files, meta), encrypted to master + backup
 ├── bundles/homelab.bundle           ← git bundle of the public repo (offline bootstrap)
 ├── bundles/homelab-private.bundle.age
-├── state/pinned-revisions           ← written by Stage A (see §7)
-└── images/bootstrap.tar             ← bootstrap container image
+├── state/pinned-revisions           ← the commit pair the render and bundles came from
+└── images/bootstrap.tar             ← bootstrap container image (switch/Talos/Flux steps; not built yet)
 ```
 
 **Where secrets live:** only in `homelab-private` (D29). Its paths mirror the public repo (for example `network/vyos/secrets.sops.yaml`), so the renderers find a secret next to the template's path, just in the other checkout.
@@ -361,24 +364,26 @@ homelab-private/
 
 ### 7.1 Stage A: live USB (installs the router)
 
-1. Boot the M720q from USB. The custom VyOS ISO has a first-boot unit plus the `ixgbe.allow_unsupported_sfp=1` kernel option.
-2. **Passphrase prompt** → master key decrypted to tmpfs.
-3. **Pin revisions:** record the bundle commit SHAs of both repos in `state/pinned-revisions`. The whole run renders from this one tested pair.
-4. **Confirm wipe** of the NVMe (type `YES`).
-5. Unattended `install image` (scripted), then write the rendered `config.boot` into the installed image.
-6. Mark "Stage B pending" and reboot into the installed VyOS.
+1. Boot the M720q from USB (F12 one-time boot menu). Stock pinned VyOS live system; log in as `vyos`/`vyos`.
+2. `sudo mkdir -p /media/HOMELAB && sudo mount LABEL=HOMELAB /media/HOMELAB && sudo bash /media/HOMELAB/stage-a.sh`
+3. **Passphrase prompt** → the router render is decrypted into tmpfs (never to disk). Refuses if the render was built for another VyOS version.
+4. The **base render** (everything except container definitions) is committed and saved in the live session: a full replace that keeps the detected NIC `hw-id`s.
+5. **Disk choice:** the USB stick, the live medium and any USB disk are excluded; the disk must match `router.install_disk` from the private inventory if set, otherwise exactly one candidate may remain. You type `YES` for that exact disk.
+6. VyOS's own `install image` runs unattended (`vyos-install.py` answers its prompts by their message constants; an unknown prompt aborts). It copies the saved live config; its password and console rewrites are disabled, so the installed `config.boot` equals the render.
+7. Rendered files (TFTP script, boot script) are copied into the image, "Stage B pending" is marked, and it reboots into the installed VyOS. The installed system has no age key on disk.
+   - **GRUB fix:** VyOS installs Debian's signed GRUB (prefix `/EFI/debian`). Without that directory it runs `search --file /.disk/info`, finds the live stick and boots *its* menu, even though the firmware started the NVMe. Stage A copies VyOS's `EFI/VyOS/grub.cfg` (search by root-fs UUID) to `EFI/debian/grub.cfg`, so the router boots from NVMe with the stick plugged in (found in the VM test).
 
 ### 7.2 Stage B: first boot from disk (builds everything else)
 
-1. VyOS boots with its full config. WAN, VLANs, DHCP, Pi-hole, Tailscale, WireGuard and DDNS come up. **→ CP1**
-2. A post-boot script sees "Stage B pending" and gives a **second passphrase prompt** (the key wasn't kept across the reboot, by design).
+1. VyOS boots with its **base** config: WAN, VLANs, DHCP, firewall, WireGuard and DDNS. The login banner says "Stage B pending" and shows the command.
+2. **Router step** (`stage-b.sh`): **second passphrase prompt** (the key wasn't kept across the reboot, by design) → pull the pinned Pi-hole and Tailscale images → full render with `commit-confirm` → health (WAN, Pi-hole answers DNS) → `confirm` + `save`. If health fails nothing is confirmed and VyOS reloads the base config. **→ CP1**. `stage-b.sh --verify-base` only reports drift between the running config and the base render.
 3. Loads `bootstrap.tar` from USB and runs it once, checking out the **pinned SHAs** (from GitHub if reachable, otherwise the bundles):
    1. **Switch:** render → diff → push the final config **without `write memory`**, with `reload after 00:45:00` armed. The operator sees a countdown. **→ CP2**
    2. **Verify:** `tools/vlan-probe` + independent invariants (automated, ~5 min), then human checks (DDNS, Tailscale, external WireGuard to the cutover test host). **→ CP3**
    3. **Commit point:** the operator types `commit-cutover` (see Phase 3).
    4. **Talos:** nodes PXE-boot into maintenance mode → `tools/talos-genconfig.sh` → `talosctl apply-config --insecure` per node → `talosctl bootstrap` → wait for the VIP and etcd health.
    5. **Cilium** via `helm template` (Talos runs with `cni: none` and kube-proxy disabled).
-   6. **Flux:** install, create the `sops-age` (cluster key) and deploy-key secrets. Create GitRepositories with **`ref.commit: <pinned SHA>`** and apply the root Kustomization.
+   6. **Flux:** install, create the `sops-age` (cluster key) and deploy-key secrets, in `flux-system` **and** `reconcilers` (the reconciler CronJobs clone the repos and decrypt `network/` themselves). Create GitRepositories with **`ref.commit: <pinned SHA>`** and apply the root Kustomization.
    7. **Handoff:** once Flux reports Ready at the pinned commit and the platform checks pass, patch the GitRepositories to `ref.branch: main`. If Stage B has exited, the operator runs `tools/handoff --to-main`.
 4. Print a summary, clear the marker, remove the container image. **The router is back to just routing.**
 
@@ -386,13 +391,14 @@ Each step is **idempotent and resumable** (`bootstrap run --from talos`). It det
 
 ### 7.3 Manual fallback
 
-If the scripted ISO install proves brittle: boot the **stock** VyOS ISO, run `install image` by hand, then run `/media/HOMELAB/bootstrap.sh`. It does the rest of Stage A and then Stage B.
+`stage-a.sh` commits and saves the base render **before** the install question. If the scripted install fails, answer anything but `YES`, run `install image` by hand (choose `/opt/vyatta/etc/config/config.boot` as the boot config, and re-enter the console password), reboot, then `sudo mkdir -p /config/homelab && sudo touch /config/homelab/stage-b-pending` and continue with Stage B. Copy `/config/tftpboot` and `/config/scripts` from the render by hand only if Stage B's apply reports them missing (the reconciler writes them on its first run anyway).
 
 ### 7.4 Building the USB
 
-- **`make -C bootstrap/usb usb`:** downloads the pinned VyOS rolling build (checksum verified) or builds it with `vyos-build`, builds `bootstrap.tar`, creates the bundles, and copies the local, git-ignored secrets folder into the data partition, encrypted.
-- **`make usb-refresh`:** updates only the bundles.
-- Rebuild whenever the pinned VyOS version changes.
+- **`make -C bootstrap/usb image`:** asks for the master passphrase (SOPS needs it to render), renders the router config from **committed** revisions of both repos (refuses a dirty tree), encrypts it, adds the scripts, the static `age`, the key files and the bundles, and appends the `HOMELAB` partition to the checksum-verified pinned ISO → `~/.cache/homelab-usb/usb.img`. Only encrypted material and public scripts are in the image.
+- **`make -C bootstrap/usb usb DEV=/dev/sdX`:** writes it; refuses anything that isn't a removable, unmounted USB disk, and asks for `YES`.
+- **`make -C bootstrap/usb test`:** the whole Stage A + Stage B router step in a UEFI VM from the example config and a throwaway key (§10, Phase 2).
+- Rebuild after any router config change or VyOS bump: the stick carries the render.
 
 ### 7.5 Recovery scope (what "from nothing" assumes)
 
@@ -613,7 +619,8 @@ Tasks:
 - [ ] Build `tools/vlan-probe`: per VLAN, create a sub-interface on the `test-trunk` port, check the DHCP lease (subnet, gateway, DNS), then check the expected reachability, plus the independent invariants.
 - [x] Write the Talos config (`talos/`, D30): Image Factory schematic with `siderolabs/intel-ucode` + `siderolabs/i915`; VIP `.10`; control-plane taint removed; Flannel removed and kube-proxy off; EPHEMERAL capped at 80 GiB plus a local-path user volume. Validated with `talosctl validate --strict` in CI.
 - [x] Write the Flux tree (infrastructure only to start). CI: pre-commit, gitleaks over history, unit + mutation tests, render with placeholder secrets, firewall invariants, Talos validation, `kustomize build` + kubeconform + `helm template` of every HelmRelease.
-- [ ] Build the bootstrap container and the custom ISO. **Write the USB.** Test Stage A in a VM.
+- [x] Stage A + Stage B router step tested in a UEFI VM from a real USB image (`make -C bootstrap/usb test`).
+- [ ] Build the bootstrap container (switch/Talos/Flux steps). **Write the USB** (`make -C bootstrap/usb usb DEV=…`).
 - [ ] **GitHub-outage rehearsal** (VM or spare hardware), on the pinned versions with **empty node caches**:
   - Block github.com and ghcr.io at Pi-hole and the firewall.
   - Inventory every image Talos, Cilium and Flux pull.
@@ -878,7 +885,10 @@ If there's no WAN lease at CP1: power-cycle the ONT, then enable the Calix-MAC f
 | `ip ssh pub-key-file` import path on 08.0.30 (TFTP or other) | Phase 0 switch baseline |
 | Source and pin for an HTTPS-capable `ipxe.efi` in the router's TFTP directory | Phase 5 |
 | Whether Cilium sees the Talos link alias (`lan0`) as an interface name; until confirmed, the L2 announcement policy matches `^(en\|eth).*` | Phase 6 |
-| Stage A: apply the rendered `set` commands in the live session, then `install image` copying the running config (no hand-written config.boot) | Phase 2 Stage A VM test |
+| ~~Stage A: apply the rendered `set` commands in the live session, then `install image` copying the running config~~ | **Resolved in the VM (D34):** works; the installer's password and console rewrites must be disabled for the installed config to equal the render |
+| The `EFI/debian/grub.cfg` fix on the M720q firmware (NVMe boot with the stick still in) | Phase 3, first boot from NVMe |
+| Whether reloading ixgbe in the pre-config boot script keeps the interface names on the M720q (VyOS names interfaces after that script runs) | Phase 3, first boot from NVMe |
+| Offline router images: a `podman save`/`load` round trip loses the registry digest the config pins; Stage B pulls over WAN for now | Phase 2 rehearsal |
 | VyOS container `cpu-quota`/capabilities syntax and image-pull behavior on the pinned rolling build | Phase 2 VM rehearsal |
 | Whether AF_PACKET on the 82599 LAN NIC reports VLAN IDs with hardware VLAN stripping on | Phase 6.6 |
 | GP1100X identity values and community reports for Calix OLTs | Before buying an XGS-PON stick (Phase 11) |
@@ -893,5 +903,6 @@ If there's no WAN lease at CP1: power-cycle the ONT, then enable the Calix-MAC f
 | v2 | 2026-11-28 | Two rounds of external LLM review, consensus reached. Changes: final switch mgmt path set in Phase 0 + LAN-only SSH entry test; narrow platform flows, router-local policy and Cilium egress policy with negative/DNS tests; hand-written firewall invariants; checkpointed cutover with commit point and 45-min bounded switch window with baseline proof; Slate AX AllowedIPs/DNS/re-resolution prep and a named-service tunnel test; `ap-stock`/`ap-openwrt` port roles; pinned SHA pair + pinned-first Flux handoff; recovery scope; GitHub/ghcr outage rehearsal; `restic copy` replacing rsync; restore drills with HP staging offline (record + file, Immich photo); dedicated HDD-A backup partition; PBS co-installed on the HP host; append-only rest-server, one repo per PVC, HP-local forget/prune; dump-gated DB backups; split cluster/master keys + credential-holder table; push protection; VyOS `save` after confirm; apply-mode gate with reboot test; reboot-safe OpenWrt watchdog; three-number throughput reporting |
 | v2.1 | 2026-11-28 | Calix retirement made explicit: fallback only until the commit point, unplugged at commit, optional 7-day shelf soak, then removed |
 | v2.2 | 2026-11-29 | D28: Suricata detect-only on the router as a git toggle (default off, `lite`/`full` profiles, §4.5, Phase 6.6). VictoriaLogs added. i7-9700T upgrade path (Phase 11). GP1100X XGS-PON research item |
+| v2.5 | 2026-11-29 | Stage A/B router step built and VM-tested (D34): stock ISO + HOMELAB partition, encrypted pre-built render, unattended installer; router apply path, switch planner, vlan-probe, Renovate. D3 now covers the installed system |
 | v2.4 | 2026-11-29 | Implementation pass: network renderers, independent firewall-invariant checker, VyOS VM validation, Talos (D30), Flux tree, power reconciler, Phase 0 runbook and tooling. D30-D33 come from what the VM and tooling surfaced |
 | v2.3 | 2026-11-29 | D29: all encrypted secrets moved to `homelab-private` (mirrored paths); public repo holds `*.example.yaml` placeholders and rejects SOPS/age files; Flux `secrets` Kustomization from the private repo; key-parity check |

@@ -1,0 +1,32 @@
+# Publishes the tools image the reconciler CronJobs run (bootstrap/container/Containerfile).
+# Off until the repo variable PUBLISH_TOOLS_IMAGE is "true" (an operator decision: it creates
+# the ghcr.io/<owner>/homelab-tools package). The image holds only public tooling, no config.
+name: tools-image
+on:
+  push:
+    branches: [main]
+    paths: [bootstrap/container/**, .github/workflows/tools-image.yaml]
+  workflow_dispatch:
+permissions:
+  contents: read
+  packages: write
+jobs:
+  publish:
+    if: vars.PUBLISH_TOOLS_IMAGE == 'true'
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build
+        run: docker build -f bootstrap/container/Containerfile -t homelab-tools .
+      - name: Smoke test (checks run from inside the image)
+        run: docker run --rm -v "$PWD:/work/homelab:ro" homelab-tools check firewall --examples
+      - name: Push main + sha tags
+        env:
+          REPO: ghcr.io/${{ github.repository_owner }}/homelab-tools
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          for tag in main "sha-${GITHUB_SHA::12}"; do
+            docker tag homelab-tools "$REPO:$tag"
+            docker push "$REPO:$tag"
+          done
+          echo "pin in cluster-settings: TOOLS_IMAGE=$(docker inspect --format '{{index .RepoDigests 0}}' "$REPO:main")" >> "$GITHUB_STEP_SUMMARY"

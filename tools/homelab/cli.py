@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -158,8 +159,11 @@ def cmd_apply(a) -> int:
         key.chmod(0o600)
         t = Target(host=host, port=a.port, key_file=key,
                    api_url=a.api_url or f"https://{host}", api_key=model["secrets"]["vyos"]["api_key"])
+        if a.known_hosts:
+            t.known_hosts, t.strict_host_key = Path(a.known_hosts), True
+        dry = a.dry_run or a.mode == "dry-run"
         res = VyosApplier(t, confirm_minutes=a.confirm_minutes).apply(
-            r.commands, r.files, str(addr.reservation("containers.pihole")), dry_run=a.dry_run)
+            r.commands, r.files, str(addr.reservation("containers.pihole")), dry_run=dry)
         if res.diff:
             print(res.diff)
         print("steps: " + " → ".join(res.steps))
@@ -167,6 +171,38 @@ def cmd_apply(a) -> int:
     finally:
         subprocess.run(["shred", "-u", str(key)], check=False)
         kdir.rmdir()
+
+
+def cmd_usb(a) -> int:
+    from . import usb
+    cache = usb.CACHE / "homelab-usb"
+    if a.action == "build":
+        out = Path(a.out) if a.out else cache / "data"
+        if out.exists() and a.out is None:
+            shutil.rmtree(out)
+        key_dir = Path(a.key_dir) if a.key_dir else PUBLIC_ROOT / "bootstrap/usb/secrets/age"
+        usb.build(out, _sources(a), key_dir, allow_dirty=a.allow_dirty)
+    else:
+        data = Path(a.data) if a.data else cache / "data"
+        out = Path(a.out) if a.out else cache / "usb.img"
+        lk = usb.lock("vyos.lock")
+        iso = usb.fetch(lk, usb.CACHE / "homelab-vyos")
+        usb.image(data, iso, out)
+        print(f"usb image: {out}  (write it: make -C bootstrap/usb usb DEV=/dev/sdX)")
+    return 0
+
+
+def cmd_handoff(a) -> int:
+    from . import handoff
+    if a.to_main:
+        handoff.to_main()
+    elif a.to_commit:
+        handoff.to_commit(a.to_commit, a.repo)
+    else:
+        ok, problems = handoff.state()
+        print("ready for handoff" if ok else "not ready:\n  " + "\n  ".join(problems))
+        return 0 if ok else 1
+    return 0
 
 
 def cmd_secrets(a) -> int:
@@ -202,9 +238,29 @@ def main(argv: list[str] | None = None) -> int:
     apl.add_argument("--port", type=int, default=22)
     apl.add_argument("--api-url")
     apl.add_argument("--confirm-minutes", type=int, default=5)
-    apl.add_argument("--dry-run", action="store_true", help="show the diff only")
+    apl.add_argument("--dry-run", action="store_true", help="show the diff only (same as --mode dry-run)")
+    apl.add_argument("--mode", choices=["dry-run", "apply"], default="apply",
+                     help="the apply-mode gate (D15): cluster jobs start in dry-run")
+    apl.add_argument("--known-hosts", help="pinned router host key file; required in cluster jobs (strict checking)")
     src_args(apl)
     apl.set_defaults(func=cmd_apply)
+
+    ub = sub.add_parser("usb", help="build the bootstrap USB data dir and image (PLAN.md §7.4)")
+    ub.add_argument("action", choices=["build", "image"])
+    ub.add_argument("--out", help="build: data dir; image: usb.img path (default ~/.cache/homelab-usb/)")
+    ub.add_argument("--data", help="image: data dir to put on the HOMELAB partition")
+    ub.add_argument("--key-dir", help="age key dir (default bootstrap/usb/secrets/age)")
+    ub.add_argument("--allow-dirty", action="store_true", help="render from an uncommitted tree (tests only)")
+    src_args(ub)
+    ub.set_defaults(func=cmd_usb)
+
+    ho = sub.add_parser("handoff", help="move Flux from the pinned bootstrap commits to main (PLAN.md §7.2)")
+    g = ho.add_mutually_exclusive_group()
+    g.add_argument("--check", action="store_true", help="report readiness only (default)")
+    g.add_argument("--to-main", action="store_true")
+    g.add_argument("--to-commit", metavar="SHA", help="pin a repo back to a commit")
+    ho.add_argument("--repo", default="homelab", choices=["homelab", "homelab-private"])
+    ho.set_defaults(func=cmd_handoff)
 
     vp = sub.add_parser("vlan-probe", help="live DHCP + firewall invariants from a laptop on the test trunk")
     vp.add_argument("--iface", required=True, help="laptop NIC cabled to the switch test-trunk port")

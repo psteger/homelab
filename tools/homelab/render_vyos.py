@@ -33,6 +33,34 @@ class Rendered:
         self.commands.append(f"set {path}" + (f" {q(value)}" if value is not None else ""))
 
 
+# PLAN.md D3. VyOS runs this before it names interfaces and loads the config. It lives in
+# /config, so it survives image upgrades; the modprobe.d file it writes doesn't (it's in the
+# image), so the first boot of a new image reloads ixgbe once, later boots don't need to.
+PRECONFIG_IXGBE = """#!/bin/sh
+# Rendered by homelab (PLAN.md D3): the 82599 refuses non-Intel SFP+ modules unless ixgbe
+# loads with allow_unsupported_sfp=1. A no-op for accepted modules and machines without ixgbe.
+CONF=/etc/modprobe.d/homelab-ixgbe.conf
+if ! modinfo ixgbe >/dev/null 2>&1; then
+    logger -t homelab-preconfig "no ixgbe module on this machine"
+    exit 0
+fi
+if [ ! -f "$CONF" ]; then
+    echo "options ixgbe allow_unsupported_sfp=1" > "$CONF"
+    if lsmod | grep -q '^ixgbe '; then
+        modprobe -r ixgbe && modprobe ixgbe
+        logger -t homelab-preconfig "ixgbe reloaded with allow_unsupported_sfp=1"
+        exit 0
+    fi
+fi
+logger -t homelab-preconfig "ixgbe options in place"
+"""
+
+
+def executable(path: str) -> bool:
+    """Rendered files VyOS executes: boot hooks and shell scripts."""
+    return path.startswith("/config/scripts/") or path.endswith(".sh")
+
+
 def stable_mac(*parts: str) -> str:
     """Deterministic locally administered MAC, so a full re-apply never shows a diff."""
     h = hashlib.sha256("/".join(parts).encode()).digest()
@@ -88,7 +116,8 @@ class VyosRenderer:
         for ns in v["system_name_servers"]:
             s("system name-server", ns)
         s("system console device ttyS0 speed", 115200)
-        s("system console device ttyS0 kernel")          # VyOS default; a full replace would drop it
+        if v.get("console", "kvm") == "serial":         # kernel console on serial; kvm keeps it on the monitor
+            s("system console device ttyS0 kernel")
         s("system config-management commit-revisions", 100)
         s("system config-management commit-confirm action", "reload")   # rollback = reload, not reboot (§8.1)
         s("system login user vyos authentication encrypted-password", self.sec["console_password_hash"])
@@ -132,6 +161,8 @@ class VyosRenderer:
         b = f"interfaces ethernet {self.bg}"
         s(f"{b} description", v["breakglass"]["description"])
         s(f"{b} address", v["breakglass"]["address"])
+        for o in v["breakglass"].get("offload", []):
+            s(f"{b} offload {o}")
 
         wg = v["wireguard"]
         i = f"interfaces wireguard {wg['interface']}"
@@ -364,6 +395,9 @@ class VyosRenderer:
 
         for n in v.get("mdns_repeater") or []:
             s("service mdns repeater interface", self.vlan_if(n))
+
+        if (v.get("nic") or {}).get("ixgbe_allow_unsupported_sfp", True):
+            self.out.files["/config/scripts/vyos-preconfig-bootup.script"] = PRECONFIG_IXGBE
 
         if v["pxe"]["enabled"]:
             s("service tftp-server directory", v["pxe"]["tftp_dir"])
