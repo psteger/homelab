@@ -1,0 +1,10 @@
+# R720 power, from git (PLAN.md §8.4). Change `mode` in a PR for a manual override.
+host: r720xd
+bmc: mgmt.r720-idrac            # vlans.yaml reservation → 10.10.10.21 (IPMI over LAN, udp/623)
+timezone: UTC                   # schedule times are in this zone; override in homelab-private if wanted
+mode: schedule                  # schedule | on | off
+schedule:
+  - start: "Sun 02:00"          # power on (edge-triggered: once per window)
+    max_on: 6h                  # safety: soft-off if still on after this (not in mode: on)
+off:
+  hard_off_after: 10m           # mode off: hard power-off if a soft-off hasn't worked by then

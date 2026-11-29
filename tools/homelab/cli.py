@@ -8,6 +8,7 @@
   uv run homelab check k8s                     # kustomize build + kubeconform + helm template
   uv run homelab check all --examples          # what CI runs
   uv run homelab secrets init [--private PATH] # create encrypted secret files (generated + TODOs)
+  uv run homelab power reconcile [--dry-run]   # R720 power from power/r720xd.yaml (needs master/cluster key)
 
 Without --examples, the private repo is --private, $HOMELAB_PRIVATE, or ../homelab-private,
 and secrets are decrypted with sops (needs your master or cluster key).
@@ -95,6 +96,19 @@ def cmd_check(a) -> int:
     return rc
 
 
+def cmd_power(a) -> int:
+    from . import power
+    from .net import Addressing
+    src = Sources.from_args(a.private, False)
+    cfg = load_yaml(PUBLIC_ROOT / "power/r720xd.yaml")
+    bmc = str(Addressing(load_yaml(PUBLIC_ROOT / "network/vlans.yaml")).reservation(cfg["bmc"]))
+    creds = src.secrets("power/secrets")
+    secrets_init.todos(creds, "power secrets")
+    d = power.reconcile(cfg, bmc, creds, Path(a.state), a.dry_run)
+    print(f"{'DRY RUN ' if a.dry_run else ''}action={d.action} reason={d.reason}")
+    return 0
+
+
 def cmd_secrets(a) -> int:
     src = Sources.from_args(a.private, False)
     for line in secrets_init.init(src.private):
@@ -121,6 +135,13 @@ def main(argv: list[str] | None = None) -> int:
     si.add_argument("action", choices=["init"])
     si.add_argument("--private")
     si.set_defaults(func=cmd_secrets)
+
+    pw = sub.add_parser("power", help="R720 power reconciler (PLAN.md §8.4)")
+    pw.add_argument("action", choices=["reconcile"])
+    pw.add_argument("--private")
+    pw.add_argument("--dry-run", action="store_true")
+    pw.add_argument("--state", default=str(Path.home() / ".local/state/homelab/power-r720xd.json"))
+    pw.set_defaults(func=cmd_power)
 
     c = sub.add_parser("check")
     c.add_argument("what", choices=["firewall", "parity", "k8s", "all"])
