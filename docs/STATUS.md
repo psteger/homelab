@@ -68,6 +68,8 @@ with `tools/with-master-key.sh`. Details: [docs/runbooks/phase0.md](runbooks/pha
    `sops edit $PRIV/talos/talenv.sops.yaml` and `$PRIV/inventory/hosts.yaml`.
 10. **M720q live-USB test:** confirm a public WAN lease; note the interface names. If they
     aren't eth1 = WAN, eth2 = LAN, eth0 = onboard, edit `network/vyos/values.yaml`.
+    Also note whether `dmesg | grep -i sfp` says "unsupported SFP+": if so, Stage A needs
+    `ixgbe.allow_unsupported_sfp=1` added at the stick's GRUB menu (`e`), and tell Claude.
     While booted: `lsblk -d -o PATH,MODEL,SERIAL,TRAN`, and put the NVMe's serial in
     `$PRIV/inventory/hosts.yaml` as `router: { install_disk: { serial: "…" } }`. Stage A refuses
     to guess if it sees more than one internal disk.
@@ -81,7 +83,10 @@ with `tools/with-master-key.sh`. Details: [docs/runbooks/phase0.md](runbooks/pha
 
 13. **Write the USB** after 1–12: `make -C bootstrap/usb usb DEV=/dev/sdX` (asks for the master
     passphrase to render, refuses non-USB disks, asks for YES). Boot the M720q from it (F12),
-    log in `vyos`/`vyos`, then the two commands in `README.txt` on the stick.
+    log in `vyos`/`vyos`, then the two commands in `README.txt` on the stick. **Before you
+    start, get the router's console password:** after Stage A reboots, `vyos`/`vyos` no longer
+    works. `tools/with-master-key.sh sops decrypt $PRIV/network/vyos/secrets.sops.yaml` →
+    `console_password` (keep it at hand for the Stage B login).
 14. **After Stage B:** pin the router's SSH host key for the reconciler:
     `ssh-keyscan -t ed25519 10.10.30.1 > $PRIV/network/router-known-hosts`, compare with
     `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the router console, commit.

@@ -66,3 +66,49 @@ def test_recorded_identity_must_match_exactly_one(monkeypatch):
     c, _ = cands(monkeypatch)
     with pytest.raises(SystemExit, match="refusing to install"):
         vi.choose(c, {"serial": "NOPE"})
+
+
+def test_build_private_mode(tmp_path, monkeypatch):
+    """The real-config branch of usb.build (the VM test uses examples): private bundle
+    encrypted, dirty-tree refusal, deploy keys copied, pins recorded. Needs age-keygen."""
+    import shutil
+    import subprocess
+
+    if not shutil.which("age-keygen"):
+        pytest.skip("age-keygen not installed")
+    priv = tmp_path / "homelab-private"
+    priv.mkdir()
+    git = ["git", "-C", str(priv), "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+    subprocess.run(["git", "init", "-q", str(priv)], check=True)
+    (priv / "README.md").write_text("x\n")
+    subprocess.run(git + ["add", "."], check=True)
+    subprocess.run(git + ["commit", "-q", "-m", "init"], check=True)
+    rev = subprocess.run(["git", "-C", str(priv), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+
+    secrets = tmp_path / "secrets"
+    (secrets / "age").mkdir(parents=True)
+    (secrets / "deploy-keys").mkdir()
+    ident = tmp_path / "id.txt"
+    subprocess.run(["age-keygen", "-o", str(ident)], check=True, capture_output=True)
+    pub = subprocess.run(["age-keygen", "-y", str(ident)], capture_output=True, text=True, check=True).stdout
+    (secrets / "age/recipients-recovery.txt").write_text(pub)
+    (secrets / "age/master.key.age").write_text("placeholder\n")
+    (secrets / "deploy-keys/homelab-private.age").write_text("encrypted\n")
+
+    monkeypatch.setattr(usb, "load_network", lambda src: MODEL)
+    src = Sources(private=priv)
+    out = tmp_path / "data"
+    meta = usb.build(out, src, secrets / "age", allow_dirty=True, log=lambda *_: None)
+    assert meta["private_rev"] == rev
+    assert f"homelab-private {rev}" in (out / "state/pinned-revisions").read_text()
+    assert (out / "deploy-keys/homelab-private.age").exists()
+    b = subprocess.run([str(usb.age_binary()), "-d", "-i", str(ident), str(out / "bundles/homelab-private.bundle.age")],
+                       capture_output=True, check=True).stdout
+    (tmp_path / "p.bundle").write_bytes(b)
+    subprocess.run(["git", "clone", "-q", str(tmp_path / "p.bundle"), str(tmp_path / "clone")], check=True,
+                   capture_output=True)
+    assert (tmp_path / "clone/README.md").exists()
+
+    (priv / "README.md").write_text("dirty\n")
+    with pytest.raises(usb.ConfigError, match="uncommitted"):
+        usb.build(tmp_path / "data2", src, secrets / "age", log=lambda *_: None)

@@ -45,6 +45,22 @@ if m["vyos_version"] != running:
     sys.exit(f"render is for VyOS {m['vyos_version']} but this USB booted {running}: rebuild the USB")
 PY
 
+echo "== checking the NICs the render uses"
+missing=""
+for nic in $(sed -n 's/^set interfaces ethernet \([^ ]*\) .*/\1/p' "$W/base.cmds" | sort -u); do
+    [ -e "/sys/class/net/$nic" ] || missing="$missing $nic"
+done
+if [ -n "$missing" ]; then
+    echo "missing network interfaces:$missing (present: $(ls /sys/class/net | tr '\n' ' '))"
+    if dmesg 2>/dev/null | grep -q -i 'unsupported SFP'; then
+        echo "dmesg reports an unsupported SFP+ module. Reboot from the stick and, at the GRUB menu,"
+        echo "press 'e', append  ixgbe.allow_unsupported_sfp=1  to the 'linux' line, then Ctrl-X."
+        echo "(The installed router gets this option from its pre-config boot script.)"
+    fi
+    echo "nothing changed"; exit 1
+fi
+echo "   all present"
+
 echo "== applying the base render in the live session"
 # Full replace: delete every top-level node, keep the detected NIC hw-ids, set the render.
 echo "run show configuration commands" | vsh > "$W/running.cmds"
