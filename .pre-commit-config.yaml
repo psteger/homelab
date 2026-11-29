@@ -1,0 +1,51 @@
+# homelab (PUBLIC) pre-commit hooks.
+#
+# Policy (PLAN.md §5, D29): this repo holds NO secrets, not even encrypted ones.
+#   - No *.sops.* files, no *.age files, no .sops.yaml, no SOPS-encrypted content.
+#   - Placeholders are *.example.yaml with dummy values.
+#   - Encrypted secrets go in homelab-private at the same path.
+# GitHub push protection is also on for this repo; CI re-runs these hooks.
+# Never commit with --no-verify: a pushed commit here is public forever.
+
+repos:
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.30.1
+    hooks:
+      - id: gitleaks
+
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: detect-private-key
+      - id: check-added-large-files
+        args: [--maxkb=1024]
+      - id: check-merge-conflict
+      - id: check-yaml
+        args: [--allow-multiple-documents]
+
+  - repo: local
+    hooks:
+      - id: no-sops-or-age-files
+        name: No SOPS / age files in the public repo
+        language: fail
+        entry: >-
+          This is the PUBLIC repo (PLAN.md D29). Encrypted secrets belong in
+          homelab-private at the same path; commit a *.example.yaml placeholder here.
+        files: '(\.sops\.[^/]*|(^|/)\.sops\.yaml|\.age)$'
+
+      - id: no-sops-encrypted-content
+        name: No SOPS-encrypted content in the public repo
+        language: pygrep
+        entry: 'ENC\[(AES256_GCM|AES256_CBC),'
+
+      - id: no-plaintext-age-identity-files
+        name: No plaintext age identity files
+        language: fail
+        entry: Plaintext age identities must never be committed (keep them on the USB, encrypted).
+        files: '(\.agekey|(^|/)keys\.txt|(^|/)age\.key)$'
+
+      - id: no-age-secret-key-content
+        name: No AGE-SECRET-KEY content
+        language: pygrep
+        entry: 'AGE-SECRET-KEY-1'
+        exclude: '^\.pre-commit-config\.yaml$'

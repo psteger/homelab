@@ -1,0 +1,28 @@
+# Re-runs the pre-commit hooks on all files and scans the full history with
+# gitleaks (the gitleaks pre-commit hook only sees staged changes).
+# CI is detection, not prevention: a failure here means rotate whatever leaked.
+# Rendering templates with *.example.yaml placeholders is added in Phase 2 (D24).
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  hooks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: pre-commit (all files)
+        run: pipx run pre-commit run --all-files --show-diff-on-failure
+
+      - name: gitleaks (full history)
+        run: |
+          docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.30.1 \
+            git /repo --redact --verbose
