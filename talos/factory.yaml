@@ -1,0 +1,14 @@
+# Talos cluster pins (PLAN.md Phase 2/5). Read by tools/talos-genconfig.sh and by the
+# VyOS renderer (PXE chain in autoexec.ipxe).
+cluster_name: homelab
+endpoint: https://10.10.30.10:6443
+version: v1.14.7                 # talosctl must be this version
+kubernetes_version: v1.37.1
+# Image Factory hash of the schematic below (POST it to https://factory.talos.dev/schematics).
+schematic_id: 4b3cd373a192c8469e859b7a0cfbed3ecc3577c4a2d346a37b0aeff9cd17cdb0
+schematic:
+  customization:
+    systemExtensions:
+      officialExtensions:
+        - siderolabs/i915
+        - siderolabs/intel-ucode

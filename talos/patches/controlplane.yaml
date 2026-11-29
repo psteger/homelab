@@ -1,0 +1,26 @@
+# Control-plane nodes (all three). Pod Security: baseline enforced, restricted audited/warned;
+# namespaces that need host access are exempt.
+apiVersion: v1alpha1
+kind: KubeAdmissionControlConfig
+name: PodSecurity
+configuration:
+  apiVersion: pod-security.admission.config.k8s.io/v1alpha1
+  kind: PodSecurityConfiguration
+  defaults:
+    enforce: baseline
+    enforce-version: latest
+    audit: restricted
+    audit-version: latest
+    warn: restricted
+    warn-version: latest
+  exemptions:
+    namespaces: [kube-system, monitoring, volsync-system, reconcilers]
+    runtimeClasses: []
+    usernames: []
+---
+# All three nodes also run workloads (PLAN.md D8): drop the control-plane NoSchedule taint.
+apiVersion: v1alpha1
+kind: KubeNodeConfig
+taints:
+  node-role.kubernetes.io/control-plane:
+    $patch: delete

@@ -1,0 +1,32 @@
+# Applied to every node. Talos 1.14 multi-document config: each setting lives in its own document.
+apiVersion: v1alpha1
+kind: KubeProxyConfig
+enabled: false                   # Cilium replaces kube-proxy (it reaches the API via KubePrism :7445)
+---
+apiVersion: v1alpha1
+kind: ResolverConfig
+nameservers:
+  - address: 10.10.250.2         # Pi-hole on the router
+hostDNS:
+  enabled: true
+  forwardKubeDNSToHost: true
+---
+apiVersion: v1alpha1
+kind: TimeSyncConfig
+ntp:
+  servers: [10.10.30.1]          # VyOS NTP
+---
+apiVersion: v1alpha1
+kind: KubeNodeConfig
+nodeIP:
+  validSubnets: [10.10.30.0/24]
+---
+apiVersion: v1alpha1
+kind: SysctlConfig
+params:
+  fs.inotify.max_user_watches: "1048576"    # Jellyfin / *arr libraries
+  fs.inotify.max_user_instances: "8192"
+---
+apiVersion: v1alpha1
+kind: KubeFlannelCNIConfig
+$patch: delete                   # no Flannel: Cilium is the CNI (installed in Stage B, then Flux)

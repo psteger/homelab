@@ -1,0 +1,26 @@
+# Disk layout (PLAN.md D11): install to the NVMe, cap EPHEMERAL, give the rest to
+# local-path-provisioner as a user volume (/var/mnt/local-path-provisioner).
+apiVersion: v1alpha1
+kind: UnattendedInstallConfig
+provisioning:
+  diskSelector:
+    match: disk.transport == "nvme"
+  wipe: false
+---
+apiVersion: v1alpha1
+kind: VolumeConfig
+name: EPHEMERAL
+provisioning:
+  diskSelector:
+    match: system_disk
+  maxSize: 80GiB
+---
+apiVersion: v1alpha1
+kind: UserVolumeConfig
+name: local-path-provisioner
+volumeType: partition
+provisioning:
+  diskSelector:
+    match: system_disk
+  minSize: 50GiB
+  grow: true

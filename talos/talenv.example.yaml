@@ -1,0 +1,5 @@
+# Placeholder for homelab-private/talos/talenv.sops.yaml (PLAN.md D29).
+# talhelper substitutes these into talconfig.yaml. Documentation-range MACs here.
+TALOS_1_MAC: "00:00:5e:00:53:11"
+TALOS_2_MAC: "00:00:5e:00:53:12"
+TALOS_3_MAC: "00:00:5e:00:53:13"

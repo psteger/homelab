@@ -65,6 +65,28 @@ def _automation_ssh() -> dict:
         Path(d).rmdir()
 
 
+def _talsecret() -> dict:
+    """Talos cluster secrets (CA keys, tokens) from `talosctl gen secrets`, via tmpfs."""
+    import os
+    import tempfile
+    talosctl = os.environ.get("TALOSCTL") or shutil.which("talosctl")
+    if not talosctl:
+        raise ConfigError("talosctl not found (set TALOSCTL) - needed for talos/talsecret")
+    d = tempfile.mkdtemp(dir="/dev/shm" if Path("/dev/shm").is_dir() else None)
+    try:
+        f = Path(d) / "s.yaml"
+        subprocess.run([talosctl, "gen", "secrets", "-o", str(f)], check=True, capture_output=True)
+        return yaml.safe_load(f.read_text())
+    finally:
+        for x in Path(d).iterdir():
+            subprocess.run(["shred", "-u", str(x)], check=False)
+        Path(d).rmdir()
+
+
+def _talenv() -> dict:
+    return {f"TALOS_{n}_MAC": f"TODO: talos-{n} NIC MAC (Phase 0 step 7)" for n in (1, 2, 3)}
+
+
 OVERRIDES_SKELETON = """\
 # Identifying, not secret (PLAN.md D29). Deep-merged over homelab/network/vyos/values.yaml.
 # Schema and examples: homelab/network/overrides.example.yaml. TODO values block rendering.
@@ -85,6 +107,8 @@ TARGETS = {
     "network/switch/secrets.sops.yaml": _switch,
     "power/secrets.sops.yaml": _power,
     "network/automation-ssh.sops.yaml": _automation_ssh,
+    "talos/talsecret.sops.yaml": _talsecret,
+    "talos/talenv.sops.yaml": _talenv,
 }
 
 

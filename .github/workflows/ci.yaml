@@ -41,6 +41,13 @@ jobs:
           uv run homelab render vyos --examples
           uv run homelab render switch --examples
 
+      - name: Talos machine configs (throwaway secrets, example MACs) validate with talosctl
+        run: |
+          V=$(awk '/^version:/{print $2}' talos/factory.yaml)
+          curl -fsSL -o "$RUNNER_TEMP/talosctl" "https://github.com/siderolabs/talos/releases/download/$V/talosctl-linux-amd64"
+          chmod +x "$RUNNER_TEMP/talosctl"
+          TALOSCTL="$RUNNER_TEMP/talosctl" tools/talos-genconfig.sh --examples --out "$RUNNER_TEMP/talos"
+
       - name: upload rendered configs
         uses: actions/upload-artifact@v7
         with:

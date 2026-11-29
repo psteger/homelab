@@ -107,6 +107,7 @@ def load_network(src: Sources) -> dict:
         "firewall": load_yaml(pub / "network/vyos/firewall.yaml"),
         "suricata": load_yaml(pub / "network/vyos/suricata.yaml")["suricata"],
         "switch": load_yaml(pub / "network/switch/icx6610.yaml"),
+        "talos": load_yaml(pub / "talos/factory.yaml"),
         "inventory": src.inventory().get("hosts") or {},
         "secrets": {
             "vyos": src.secrets("network/vyos/secrets"),
