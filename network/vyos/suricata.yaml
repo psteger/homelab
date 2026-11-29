@@ -1,0 +1,30 @@
+# Suricata detect-only toggle (PLAN.md §4.5, D28). Flip `enabled` in a PR;
+# the network reconciler applies it with commit-confirm.
+suricata:
+  enabled: false        # off by default on the i3-8100T
+  profile: lite         # lite = i3-8100T, full = after the i7-9700T upgrade
+  image: docker.io/jasonish/suricata:8.0.8@sha256:d5a3a1785299ab40918d465e54fedf8e3afeeedba76bb64b0cc74dbc20bda2c3
+  vector_image: docker.io/timberio/vector:0.62.0-alpine@sha256:149c77c09aabf16a3aa543abf9cea2e2152c1d9a7d4a45669fe7ad05f4ed8b27
+  capture: lan          # interface key from values.yaml (pre-NAT, real client IPs)
+  log_dir: /config/containers/suricata/log
+  log_max_mb: 2048
+  # Where Vector ships to (Cilium LB IPs in the servers VLAN; set when monitoring exists).
+  sinks:
+    victorialogs: null  # e.g. http://10.10.30.201:9428
+    victoriametrics: null
+  profiles:
+    lite:
+      cpu_quota: 1
+      memory_mb: 1536
+      workers: 1
+      rules: et-open-reduced
+      bpf: "not (src net 10.0.0.0/8 and dst net 10.0.0.0/8)"
+      eve: [alert, stats]
+    full:
+      cpu_quota: 4
+      memory_mb: 3072
+      workers: 4
+      cpu_affinity: [4, 5, 6, 7]
+      rules: et-open
+      bpf: ""
+      eve: [alert, stats, anomaly, dns, tls]

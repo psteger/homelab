@@ -1,0 +1,24 @@
+# Placeholder for homelab-private/network/overrides.yaml (identifying, not secret;
+# plaintext is fine there). Deep-merged over network/vyos/values.yaml.
+# Every value below is a documentation placeholder.
+domain: example.com
+timezone: UTC
+
+admin_ssh_keys:                     # public keys allowed to log in to the router (and switch baseline)
+  workstation:
+    type: ssh-ed25519
+    key: AAAAC3NzaC1lZDI1NTE5AAAAIMxVSL414O+XTEho+Z65QayiICZf/jstZJlk/qAd/mDV   # throwaway PUBLIC key, private half discarded  gitleaks:allow
+
+wan:
+  mac: null                         # e.g. the old ISP router's WAN MAC, ONLY if the lease is bound to it
+
+wireguard:
+  address: 10.10.200.1/24           # the preserved server tunnel address
+  peers:
+    slate-ax:
+      public_key: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAE="   # valid format placeholder
+      allowed_ips: [10.10.200.2/32]
+
+# Port forwards (WAN → servers VLAN only; the firewall only allows DNAT into servers).
+port_forwards: []
+#  - { name: example, proto: tcp, port: 443, to: servers.home-assistant, to_port: 8123 }

@@ -1,0 +1,42 @@
+# Brocade ICX 6610-48P, FastIron 08.0.30 router image (PLAN.md §8.2).
+#
+# DRAFT PORT MAP: the physical port assignments below are placeholders until the
+# Phase 0 switch baseline records where each cable actually goes. Everything else
+# (roles, VLAN membership rules, mgmt path) is final.
+switch: icx6610
+hostname: icx6610
+firmware: "08.0.30"
+
+mgmt:
+  vlan: mgmt
+  ip: 10.10.10.2/24
+  gateway: 10.10.10.1
+  dns: 10.10.250.2
+  ntp: 10.10.10.1
+
+# Ports the renderer manages. Anything here that isn't assigned below is unused:
+# untagged in the blackhole (default) VLAN and disabled.
+port_ranges: ["1/1/1-48", "1/3/1-8"]
+
+ports:
+  1/3/1:  { role: trunk,      desc: "router LAN (DAC)", uplink: true }
+  1/1/1:  { role: access,     vlan: servers, desc: talos-1 }
+  1/1/2:  { role: access,     vlan: servers, desc: talos-2 }
+  1/1/3:  { role: access,     vlan: servers, desc: talos-3 }
+  1/1/4:  { role: hypervisor, native: servers, tagged: [iot], desc: hp-proxmox }   # VLAN-aware bridge
+  1/1/5:  { role: access,     vlan: servers, desc: r720 }
+  1/1/6:  { role: access,     vlan: mgmt,    desc: r720-idrac }
+  1/1/10: { role: ap-stock,   desc: orbi-1 }   # flips to ap-openwrt in the same change that flashes it
+  1/1/11: { role: ap-stock,   desc: orbi-2 }
+  1/1/12: { role: ap-stock,   desc: orbi-3 }
+  1/1/47: { role: test-trunk, desc: "vlan-probe laptop" }
+  1/1/48: { role: access,     vlan: servers, desc: "cutover test host (.5)" }
+
+roles:
+  trunk:      { mode: trunk, tagged: all }
+  test-trunk: { mode: trunk, tagged: all }
+  ap-stock:   { mode: access, vlan: trusted }
+  ap-openwrt: { mode: trunk, native: mgmt, tagged: [trusted, iot, guest] }
+
+# Only these hosts may query SNMP (the monitoring scraper runs on the Talos nodes).
+snmp_allowed: [servers.talos-1, servers.talos-2, servers.talos-3]

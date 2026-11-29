@@ -1,0 +1,80 @@
+# VyOS router values (PLAN.md §4). Public, non-identifying defaults.
+# homelab-private/network/overrides.yaml is deep-merged over this file
+# (schema: network/overrides.example.yaml). Secrets come from
+# homelab-private/network/vyos/secrets.sops.yaml (schema: secrets.example.yaml).
+
+hostname: router
+timezone: UTC                       # override in homelab-private if you want local time
+
+# Physical interfaces. Names are confirmed in the Phase 0 live-USB test.
+interfaces:
+  wan: eth1                         # SFP+ #1: copper 10GBASE-T module to the ONT
+  lan: eth2                         # SFP+ #2: 10G DAC trunk to ICX 1/3/1, all VLANs tagged, no native
+  breakglass: eth0                  # onboard 1G: static out-of-band access only
+
+wan:
+  description: WAN (Brightspeed, DHCP, untagged)
+  offload: [gro, gso, sg, tso]
+  mac: null                         # set in homelab-private ONLY if the ISP binds the lease to the old MAC
+
+lan:
+  description: LAN trunk to ICX 1/3/1
+  offload: [gro, gso, sg, tso]
+
+breakglass:
+  address: 172.16.255.1/30
+  description: Break-glass (SSH/API only)
+
+# The router's own resolvers. Clients get Pi-hole; the router must not depend on its
+# own container to resolve the images that container needs.
+system_name_servers: [9.9.9.9, 1.1.1.1]
+ntp_servers: [time.cloudflare.com, pool.ntp.org]
+
+# Software flow offload (nftables flowtable) for established flows: the main lever for
+# 8 Gbit forwarding on the i3-8100T. Set false to rule it out when debugging.
+flowtable: true
+
+dhcp:
+  lease_seconds: 86400
+  domain_search: null               # set to home.<domain> via overrides once the domain exists
+
+containers:
+  network: containers               # VyOS container network name (interface pod-containers)
+  pihole:
+    image: docker.io/pihole/pihole:2026.11.0@sha256:66c798d79a95c2691f280329c3611dba1746117c61c9f331907ca35a06a52778
+    memory_mb: 512
+    upstream_dns: [9.9.9.9, 149.112.112.112, 1.1.1.1]
+  tailscale:
+    image: docker.io/tailscale/tailscale:v1.104.7@sha256:72c1e19e0aedca96b8533bbb0b4368564410ff20b17e53b804eb6c1f04a31be4
+    memory_mb: 256
+    network: tailscale              # container network name (vlans.yaml networks:)
+    advertise_routes: [mgmt, trusted, servers, containers]   # VLAN/network names
+    exit_node: true
+
+wireguard:
+  interface: wg0
+  address: 10.10.200.1/24           # override with the preserved server tunnel address
+  port: 51820
+  peers: {}                         # homelab-private
+
+ddns:
+  enabled: true
+  provider: cloudflare
+  host: vpn                         # updates vpn.<domain>
+
+domain: example.com                 # placeholder; real domain in homelab-private
+
+ssh:
+  port: 22
+
+api:
+  enabled: true
+
+node_exporter: true
+
+mdns_repeater: [trusted, iot]
+
+pxe:
+  enabled: true
+  tftp_dir: /config/tftpboot        # ipxe.efi + autoexec.ipxe (network/vyos/tftp/)
+  bootfile: ipxe.efi

@@ -1,7 +1,5 @@
-# Re-runs the pre-commit hooks on all files and scans the full history with
-# gitleaks (the gitleaks pre-commit hook only sees staged changes).
-# CI is detection, not prevention: a failure here means rotate whatever leaked.
-# Rendering templates with *.example.yaml placeholders is added in Phase 2 (D24).
+# CI for the public repo (PLAN.md D24). Detection, not prevention: a secret-scan failure
+# means rotate whatever leaked. Renders use *.example.yaml placeholders only.
 name: ci
 
 on:
@@ -26,3 +24,25 @@ jobs:
         run: |
           docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.30.1 \
             git /repo --redact --verbose
+
+  render-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v10
+
+      - name: unit + mutation tests
+        run: uv run --group dev pytest -q
+
+      - name: render with placeholders and check firewall invariants
+        run: |
+          uv run homelab check all --examples
+          uv run homelab render vyos --examples
+          uv run homelab render switch --examples
+
+      - name: upload rendered configs
+        uses: actions/upload-artifact@v7
+        with:
+          name: rendered-examples
+          path: rendered/

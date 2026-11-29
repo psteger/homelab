@@ -1,0 +1,19 @@
+# Placeholder for homelab-private/inventory/hosts.yaml (identifying, not secret).
+# DHCP reservations: each host gets the address reserved for its name in
+# network/vlans.yaml (reservations:), or `ip` if given. MACs use the
+# documentation range 00:00:5e:00:53:xx here.
+hosts:
+  talos-1:        { vlan: servers, mac: "00:00:5e:00:53:11" }
+  talos-2:        { vlan: servers, mac: "00:00:5e:00:53:12" }
+  talos-3:        { vlan: servers, mac: "00:00:5e:00:53:13" }
+  hp:             { vlan: servers, mac: "00:00:5e:00:53:20" }
+  r720:           { vlan: servers, mac: "00:00:5e:00:53:21" }
+  immich:         { vlan: servers, mac: "00:00:5e:00:53:23" }
+  home-assistant: { vlan: servers, mac: "00:00:5e:00:53:24" }
+  rest-server:    { vlan: servers, mac: "00:00:5e:00:53:25" }
+  r720-idrac:     { vlan: mgmt,    mac: "00:00:5e:00:53:a1" }
+  orbi-1:         { vlan: mgmt,    mac: "00:00:5e:00:53:30" }
+  orbi-2:         { vlan: mgmt,    mac: "00:00:5e:00:53:31" }
+  orbi-3:         { vlan: mgmt,    mac: "00:00:5e:00:53:32" }
+  # Devices without a fixed name in vlans.yaml need an explicit ip:
+  # printer:      { vlan: trusted, mac: "00:00:5e:00:53:40", ip: 10.10.20.40 }

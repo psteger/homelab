@@ -1,0 +1,130 @@
+# HAND-WRITTEN firewall invariants (PLAN.md §4.3). Do NOT generate this file.
+#
+# Literal addresses on purpose: these probes must not depend on vlans.yaml or
+# firewall.yaml, so a mistake there can't be faithfully copied into the test.
+# `homelab check firewall` evaluates them against the RENDERED VyOS commands;
+# tools/vlan-probe will run the same probes live in Phase 2/3.
+#
+# `to: router-wan` means the router's own (DHCP) WAN address.
+# layer: cluster probes are enforced by Cilium and run in Phase 6, not here.
+#
+# Reading of "guest can't reach any RFC1918 address": except the two things every
+# client needs, which are Pi-hole DNS (10.10.250.2:53) and the router's DHCP/NTP.
+
+probes:
+  # --- guest: internet only -------------------------------------------------------
+  - { name: guest->trusted ssh,            from: 10.10.50.100, to: 10.10.20.100, proto: tcp, port: 22,   expect: drop }
+  - { name: guest->servers proxmox,        from: 10.10.50.100, to: 10.10.30.20,  proto: tcp, port: 8006, expect: drop }
+  - { name: guest->switch ssh,             from: 10.10.50.100, to: 10.10.10.2,   proto: tcp, port: 22,   expect: drop }
+  - { name: guest->iot http,               from: 10.10.50.100, to: 10.10.40.100, proto: tcp, port: 80,   expect: drop }
+  - { name: guest->cameras rtsp,           from: 10.10.50.100, to: 10.10.60.100, proto: tcp, port: 554,  expect: drop }
+  - { name: guest->192.168/16 via wan,     from: 10.10.50.100, to: 192.168.1.1,  proto: tcp, port: 80,   expect: drop }
+  - { name: guest->172.16/12 via wan,      from: 10.10.50.100, to: 172.20.0.1,   proto: tcp, port: 443,  expect: drop }
+  - { name: guest->10/8 elsewhere,         from: 10.10.50.100, to: 10.99.0.1,    proto: tcp, port: 443,  expect: drop }
+  - { name: guest->pihole web ui,          from: 10.10.50.100, to: 10.10.250.2,  proto: tcp, port: 80,   expect: drop }
+  - { name: guest->router ssh,             from: 10.10.50.100, to: 10.10.50.1,   proto: tcp, port: 22,   expect: drop }
+  - { name: guest->router api,             from: 10.10.50.100, to: 10.10.50.1,   proto: tcp, port: 443,  expect: drop }
+  - { name: guest->internet https,         from: 10.10.50.100, to: 1.1.1.1,      proto: tcp, port: 443,  expect: accept }
+  - { name: guest->pihole dns,             from: 10.10.50.100, to: 10.10.250.2,  proto: udp, port: 53,   expect: accept }
+  - { name: guest dns to 8.8.8.8 redirected, from: 10.10.50.100, to: 8.8.8.8,    proto: udp, port: 53,   expect: accept }
+  - { name: guest->router dhcp,            from: 10.10.50.100, to: 10.10.50.1,   proto: udp, port: 67,   expect: accept }
+
+  # --- cameras: nothing but DNS and DHCP/NTP --------------------------------------
+  - { name: cameras->internet https,       from: 10.10.60.100, to: 1.1.1.1,      proto: tcp, port: 443,  expect: drop }
+  - { name: cameras->internet ntp,         from: 10.10.60.100, to: 162.159.200.1, proto: udp, port: 123, expect: drop }
+  - { name: cameras->trusted,              from: 10.10.60.100, to: 10.10.20.100, proto: tcp, port: 80,   expect: drop }
+  - { name: cameras->servers,              from: 10.10.60.100, to: 10.10.30.20,  proto: tcp, port: 443,  expect: drop }
+  - { name: cameras->router ssh,           from: 10.10.60.100, to: 10.10.60.1,   proto: tcp, port: 22,   expect: drop }
+  - { name: cameras->router ntp,           from: 10.10.60.100, to: 10.10.60.1,   proto: udp, port: 123,  expect: accept }
+  - { name: cameras dns redirected,        from: 10.10.60.100, to: 8.8.8.8,      proto: udp, port: 53,   expect: accept }
+
+  # --- iot: internet only ---------------------------------------------------------
+  - { name: iot->trusted,                  from: 10.10.40.100, to: 10.10.20.100, proto: tcp, port: 80,   expect: drop }
+  - { name: iot->home assistant (servers), from: 10.10.40.100, to: 10.10.30.24,  proto: tcp, port: 8123, expect: drop }
+  - { name: iot->mgmt switch,              from: 10.10.40.100, to: 10.10.10.2,   proto: tcp, port: 22,   expect: drop }
+  - { name: iot->guest,                    from: 10.10.40.100, to: 10.10.50.100, proto: tcp, port: 80,   expect: drop }
+  - { name: iot->router ssh,               from: 10.10.40.100, to: 10.10.40.1,   proto: tcp, port: 22,   expect: drop }
+  - { name: iot->internet,                 from: 10.10.40.100, to: 1.1.1.1,      proto: tcp, port: 443,  expect: accept }
+
+  # --- trusted: the admin side ----------------------------------------------------
+  - { name: trusted->iot,                  from: 10.10.20.100, to: 10.10.40.100, proto: tcp, port: 80,   expect: accept }
+  - { name: trusted->servers,              from: 10.10.20.100, to: 10.10.30.20,  proto: tcp, port: 8006, expect: accept }
+  - { name: trusted->switch ssh,           from: 10.10.20.100, to: 10.10.10.2,   proto: tcp, port: 22,   expect: accept }
+  - { name: trusted->cameras,              from: 10.10.20.100, to: 10.10.60.100, proto: tcp, port: 554,  expect: accept }
+  - { name: trusted->guest,                from: 10.10.20.100, to: 10.10.50.100, proto: tcp, port: 22,   expect: drop }
+  - { name: trusted->internet,             from: 10.10.20.100, to: 1.1.1.1,      proto: tcp, port: 443,  expect: accept }
+  - { name: trusted->router ssh,           from: 10.10.20.100, to: 10.10.20.1,   proto: tcp, port: 22,   expect: accept }
+  - { name: trusted->pihole web ui,        from: 10.10.20.100, to: 10.10.250.2,  proto: tcp, port: 80,   expect: accept }
+
+  # --- servers: narrow platform flows into mgmt -----------------------------------
+  - { name: talos-1->switch ssh,           from: 10.10.30.11, to: 10.10.10.2,    proto: tcp, port: 22,   expect: accept }
+  - { name: talos-1->switch snmp,          from: 10.10.30.11, to: 10.10.10.2,    proto: udp, port: 161,  expect: accept }
+  - { name: talos-2->idrac ipmi,           from: 10.10.30.12, to: 10.10.10.21,   proto: udp, port: 623,  expect: accept }
+  - { name: talos-3->orbi ssh,             from: 10.10.30.13, to: 10.10.10.31,   proto: tcp, port: 22,   expect: accept }
+  - { name: talos-1->switch http,          from: 10.10.30.11, to: 10.10.10.2,    proto: tcp, port: 80,   expect: drop }
+  - { name: talos-1->idrac https,          from: 10.10.30.11, to: 10.10.10.21,   proto: tcp, port: 443,  expect: drop }
+  - { name: hp->switch ssh (not talos),    from: 10.10.30.20, to: 10.10.10.2,    proto: tcp, port: 22,   expect: drop }
+  - { name: lb pool ip->idrac,             from: 10.10.30.200, to: 10.10.10.21,  proto: udp, port: 623,  expect: drop }
+  - { name: servers->trusted,              from: 10.10.30.20, to: 10.10.20.100,  proto: tcp, port: 22,   expect: drop }
+  - { name: servers->iot,                  from: 10.10.30.24, to: 10.10.40.100,  proto: tcp, port: 80,   expect: drop }
+  - { name: servers->internet,             from: 10.10.30.20, to: 1.1.1.1,       proto: tcp, port: 443,  expect: accept }
+  - { name: talos-1->router api,           from: 10.10.30.11, to: 10.10.30.1,    proto: tcp, port: 443,  expect: accept }
+  - { name: talos-1->router node-exporter, from: 10.10.30.11, to: 10.10.30.1,    proto: tcp, port: 9100, expect: accept }
+  - { name: hp->router ssh (not talos),    from: 10.10.30.20, to: 10.10.30.1,    proto: tcp, port: 22,   expect: drop }
+  - { name: servers->router tftp (pxe),    from: 10.10.30.150, to: 10.10.30.1,   proto: udp, port: 69,   expect: accept }
+
+  # --- mgmt: firmware updates only, iDRAC never -----------------------------------
+  - { name: idrac->internet,               from: 10.10.10.21, to: 1.1.1.1,       proto: tcp, port: 443,  expect: drop }
+  - { name: switch->internet https,        from: 10.10.10.2,  to: 1.1.1.1,       proto: tcp, port: 443,  expect: accept }
+  - { name: orbi->internet http,           from: 10.10.10.30, to: 1.1.1.1,       proto: tcp, port: 80,   expect: accept }
+  - { name: switch->internet ssh,          from: 10.10.10.2,  to: 1.1.1.1,       proto: tcp, port: 22,   expect: drop }
+  - { name: dhcp mgmt host->internet,      from: 10.10.10.150, to: 1.1.1.1,      proto: tcp, port: 443,  expect: drop }
+  - { name: mgmt->trusted,                 from: 10.10.10.2,  to: 10.10.20.100,  proto: tcp, port: 22,   expect: drop }
+  - { name: mgmt->router ssh,              from: 10.10.10.2,  to: 10.10.10.1,    proto: tcp, port: 22,   expect: drop }
+
+  # --- WAN inbound ---------------------------------------------------------------
+  - { name: wan->router wireguard,         from: 203.0.113.10, to: router-wan,   proto: udp, port: 51820, expect: accept }
+  - { name: wan->router ssh,               from: 203.0.113.10, to: router-wan,   proto: tcp, port: 22,    expect: drop }
+  - { name: wan->router api,               from: 203.0.113.10, to: router-wan,   proto: tcp, port: 443,   expect: drop }
+  - { name: wan->router dns,               from: 203.0.113.10, to: router-wan,   proto: udp, port: 53,    expect: drop }
+  - { name: wan->trusted direct,           from: 203.0.113.10, to: 10.10.20.100, proto: tcp, port: 22,    expect: drop }
+  - { name: wan->servers without forward,  from: 203.0.113.10, to: 10.10.30.24,  proto: tcp, port: 8123,  expect: drop }
+
+  # --- VPN (wg0) -------------------------------------------------------------------
+  - { name: wg peer->trusted,              from: 10.10.200.2, to: 10.10.20.100,  proto: tcp, port: 22,   expect: accept }
+  - { name: wg peer->servers,              from: 10.10.200.2, to: 10.10.30.20,   proto: tcp, port: 8006, expect: accept }
+  - { name: wg peer->switch,               from: 10.10.200.2, to: 10.10.10.2,    proto: tcp, port: 22,   expect: accept }
+  - { name: wg peer->iot,                  from: 10.10.200.2, to: 10.10.40.100,  proto: tcp, port: 80,   expect: drop }
+  - { name: wg peer->guest,                from: 10.10.200.2, to: 10.10.50.100,  proto: tcp, port: 80,   expect: drop }
+  - { name: wg peer->cameras,              from: 10.10.200.2, to: 10.10.60.100,  proto: tcp, port: 554,  expect: drop }
+  - { name: wg peer dns via redirect,      from: 10.10.200.2, to: 10.10.200.1,   proto: udp, port: 53,   expect: accept }
+
+  # --- Tailscale (own container network 10.10.251.0/24; subnet routes SNATed to .2) ----
+  - { name: wan->tailscale direct port,    from: 203.0.113.10, to: router-wan,   proto: udp, port: 41641, expect: accept }
+  - { name: tailnet->trusted,              from: 10.10.251.2, to: 10.10.20.100,  proto: tcp, port: 22,   expect: accept }
+  - { name: tailnet->servers,              from: 10.10.251.2, to: 10.10.30.20,   proto: tcp, port: 8006, expect: accept }
+  - { name: tailnet->iot,                  from: 10.10.251.2, to: 10.10.40.100,  proto: tcp, port: 80,   expect: drop }
+  - { name: tailnet->guest,                from: 10.10.251.2, to: 10.10.50.100,  proto: tcp, port: 80,   expect: drop }
+  - { name: tailnet->cameras,              from: 10.10.251.2, to: 10.10.60.100,  proto: tcp, port: 554,  expect: drop }
+  - { name: tailnet exit node->internet,   from: 10.10.251.2, to: 1.1.1.1,       proto: tcp, port: 443,  expect: accept }
+
+  # --- router-originated traffic (image pulls, DDNS, DNS) ------------------------------
+  - { name: router->internet dns,          from: router, to: 9.9.9.9,            proto: udp, port: 53,   expect: accept }
+  - { name: router->internet https,        from: router, to: 1.1.1.1,            proto: tcp, port: 443,  expect: accept }
+  - { name: router->switch ssh (stage b),  from: router, to: 10.10.10.2,         proto: tcp, port: 22,   expect: accept }
+
+  # --- containers ------------------------------------------------------------------
+  - { name: pihole->upstream dns,          from: 10.10.250.2, to: 9.9.9.9,       proto: udp, port: 53,   expect: accept }
+  - { name: pihole->trusted,               from: 10.10.250.2, to: 10.10.20.100,  proto: tcp, port: 22,   expect: drop }
+  - { name: pihole->router ssh,            from: 10.10.250.2, to: 10.10.250.1,   proto: tcp, port: 22,   expect: drop }
+
+  # --- break-glass port --------------------------------------------------------------
+  - { name: breakglass->router ssh,        from: 172.16.255.2, to: 172.16.255.1, proto: tcp, port: 22,   expect: accept }
+  - { name: breakglass->trusted,           from: 172.16.255.2, to: 10.10.20.100, proto: tcp, port: 22,   expect: drop }
+  - { name: breakglass->internet,          from: 172.16.255.2, to: 1.1.1.1,      proto: tcp, port: 443,  expect: drop }
+
+  # --- enforced by Cilium (Phase 6), listed so the whole set lives in one place -------
+  - { name: ordinary pod->switch ssh,      layer: cluster, from: pod, to: 10.10.10.2,  proto: tcp, port: 22,  expect: drop }
+  - { name: ordinary pod->idrac ipmi,      layer: cluster, from: pod, to: 10.10.10.21, proto: udp, port: 623, expect: drop }
+  - { name: ordinary pod->router api,      layer: cluster, from: pod, to: 10.10.30.1,  proto: tcp, port: 443, expect: drop }
+  - { name: ordinary pod->pihole dns,      layer: cluster, from: pod, to: 10.10.250.2, proto: udp, port: 53,  expect: accept }

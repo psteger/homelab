@@ -1,0 +1,142 @@
+# Zone-based firewall policy for VyOS (PLAN.md §4.3).
+#
+# Rendered into `firewall zone` + `firewall ipv4 name` rule sets by tools/homelab.
+# Anything not allowed here is dropped (every zone has default-action drop).
+# Established/related replies are accepted globally; invalid is dropped globally.
+#
+# The hand-written tests/firewall-invariants.yaml is checked against the RENDERED
+# output (not this file), so a mistake here can't be copied into the test.
+#
+# Policy forms (for forward[from][to] and local[from]):
+#   accept                              allow everything
+#   [rule, ...]                         allow only these (default drop)
+#   {default: accept, rules: [...]}     explicit default plus rules (rules first)
+# Rule fields: action (accept|drop, default accept), proto (tcp|udp|tcp_udp|icmp),
+#   port (int, "a-b" or list), src/dst (group name, reservation "vlan.name" or CIDR),
+#   dnat (true = only connections created by a port forward).
+
+zones:
+  wan:        { interfaces: [wan] }            # names under `interfaces:` in values.yaml
+  breakglass: { interfaces: [breakglass] }
+  mgmt:       { vlans: [mgmt] }
+  trusted:    { vlans: [trusted] }
+  servers:    { vlans: [servers] }
+  iot:        { vlans: [iot] }
+  guest:      { vlans: [guest] }
+  cameras:    { vlans: [cameras] }
+  vpn:        { interfaces: [wg0, pod-tailscale] }   # Tailscale runs on its own container network
+  containers: { interfaces: [pod-containers] }
+
+address_groups:
+  pihole:           [containers.pihole]
+  talos-nodes:      [servers.talos-1, servers.talos-2, servers.talos-3]
+  switch:           [mgmt.switch]
+  idrac:            [mgmt.r720-idrac]
+  aps:              [mgmt.orbi-1, mgmt.orbi-2, mgmt.orbi-3]
+  mgmt-fw-updaters: [mgmt.switch, mgmt.orbi-1, mgmt.orbi-2, mgmt.orbi-3]
+
+network_groups:
+  rfc1918: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16]
+
+# Reusable rule lists
+_dns: &dns
+  - { proto: tcp_udp, dst: pihole, port: 53 }
+_base_local: &base_local      # what every client VLAN may ask of the router itself
+  - { proto: udp, port: 67 }           # DHCP
+  - { proto: udp, port: 123 }          # NTP
+  - { proto: icmp }
+
+forward:
+  trusted:
+    wan: accept
+    mgmt: accept
+    servers: accept
+    iot: accept
+    cameras: accept
+    containers: accept
+    vpn: accept
+  servers:
+    wan: accept
+    containers: *dns
+    mgmt:                              # narrow platform flows only (§4.3)
+      - { proto: tcp, src: talos-nodes, dst: switch, port: 22 }
+      - { proto: udp, src: talos-nodes, dst: switch, port: 161 }
+      - { proto: tcp, src: talos-nodes, dst: aps, port: [22, 9100] }
+      - { proto: udp, src: talos-nodes, dst: idrac, port: 623 }
+  iot:
+    wan: accept
+    containers: *dns
+  guest:
+    wan:
+      default: accept
+      rules:
+        - { action: drop, dst: rfc1918 }
+    containers: *dns
+  cameras:
+    containers: *dns                   # no internet
+  mgmt:
+    wan:                               # firmware updates only; iDRAC gets nothing
+      - { proto: tcp, src: mgmt-fw-updaters, port: [80, 443] }
+    containers: *dns
+  vpn:
+    wan: accept
+    mgmt: accept
+    trusted: accept
+    servers: accept
+    containers: accept
+  containers:
+    wan: accept                        # Pi-hole upstream DNS and blocklist updates
+  wan:
+    servers:                           # port forwards may only target the servers VLAN
+      - { dnat: true }
+    vpn:                               # Tailscale direct connections (built-in forward)
+      - { dnat: true, proto: udp, port: 41641 }
+
+# Traffic the router itself originates (its DNS lookups, image pulls, DDNS, NTP, the
+# Stage B push to the switch, Vector shipping logs). PLAN.md treats router output as
+# trusted, so it may reach every zone.
+local_out:
+  wan: accept
+  mgmt: accept
+  trusted: accept
+  servers: accept
+  iot: accept
+  guest: accept
+  cameras: accept
+  vpn: accept
+  containers: accept
+  breakglass: accept
+
+local:
+  mgmt: *base_local
+  trusted:
+    - { proto: udp, port: 67 }
+    - { proto: udp, port: 123 }
+    - { proto: icmp }
+    - { proto: tcp, port: [22, 443] }
+    - { proto: udp, port: 5353, dst: 224.0.0.251/32 }   # mDNS repeater
+  servers:
+    - { proto: udp, port: 67 }
+    - { proto: udp, port: 123 }
+    - { proto: icmp }
+    - { proto: udp, port: 69 }                         # TFTP for Talos PXE (conntrack helper handles data)
+    - { proto: tcp, src: talos-nodes, port: [22, 443, 9100] }   # reconciler, API, node-exporter
+  iot:
+    - { proto: udp, port: 67 }
+    - { proto: udp, port: 123 }
+    - { proto: icmp }
+    - { proto: udp, port: 5353, dst: 224.0.0.251/32 }   # mDNS repeater
+  guest: *base_local
+  cameras: *base_local
+  vpn:
+    - { proto: udp, port: 123 }
+    - { proto: icmp }
+    - { proto: tcp, port: [22, 443] }
+  containers:
+    - { proto: udp, port: 123 }
+    - { proto: icmp }
+  breakglass:
+    - { proto: tcp, port: [22, 443] }
+    - { proto: icmp }
+  wan:
+    - { proto: udp, port: wireguard }                  # resolved from values.yaml

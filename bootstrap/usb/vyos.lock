@@ -1,0 +1,5 @@
+# Pinned VyOS rolling build (PLAN.md D1). Bump deliberately: validate in the VM first
+# (uv run tools/vyos-vm-test.py), then rebuild the USB.
+version=2026.11.26-0016-rolling
+url=https://github.com/vyos/vyos-nightly-build/releases/download/2026.11.26-0016-rolling/vyos-2026.11.26-0016-rolling-generic-amd64.iso
+sha256=4693a84c40317ff113470c06d4bc83a6087f34e8881f2539cc0b88c7fe262b6a

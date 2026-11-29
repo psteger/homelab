@@ -1,0 +1,115 @@
+"""homelab: render and check the network config.
+
+  uv run homelab render vyos   [--examples | --private PATH] [--out DIR]
+  uv run homelab render switch [--examples | --private PATH] [--out FILE]
+  uv run homelab check firewall [--examples | --private PATH]
+  uv run homelab check parity  [--private PATH]
+  uv run homelab check all --examples          # what CI runs
+
+Without --examples, the private repo is --private, $HOMELAB_PRIVATE, or ../homelab-private,
+and secrets are decrypted with sops (needs your master or cluster key).
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+from . import fwcheck, parity, render_switch, render_vyos
+from .config import PUBLIC_ROOT, ConfigError, Sources, load_network, load_yaml
+
+
+def _sources(a) -> Sources:
+    return Sources.from_args(getattr(a, "private", None), getattr(a, "examples", False))
+
+
+def _write_vyos(r: render_vyos.Rendered, out: Path) -> None:
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "commands.vyos").write_text("\n".join(r.commands) + "\n")
+    for path, content in r.files.items():
+        f = out / "files" / path.lstrip("/")
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(content)
+
+
+def cmd_render(a) -> int:
+    model = load_network(_sources(a))
+    if a.target == "vyos":
+        r = render_vyos.render(model)
+        out = Path(a.out or PUBLIC_ROOT / "rendered/vyos")
+        _write_vyos(r, out)
+        print(f"wrote {out}/commands.vyos ({len(r.commands)} commands) and {len(r.files)} file(s)")
+    else:
+        text = render_switch.render(model)
+        out = Path(a.out or PUBLIC_ROOT / "rendered/switch/icx6610.cfg")
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(text)
+        print(f"wrote {out} ({len(text.splitlines())} lines)")
+    return 0
+
+
+def check_firewall(model: dict) -> int:
+    cmds = render_vyos.render(model).commands
+    inv = load_yaml(PUBLIC_ROOT / "tests/firewall-invariants.yaml")
+    failures = fwcheck.check(cmds, inv)
+    n = sum(1 for p in inv["probes"] if p.get("layer", "router") == "router")
+    if failures:
+        print(f"firewall invariants: {len(failures)} of {n} FAILED")
+        for f in failures:
+            print(f"  FAIL {f}")
+        return 1
+    print(f"firewall invariants: all {n} router probes pass")
+    return 0
+
+
+def cmd_check(a) -> int:
+    if a.what == "parity":
+        src = Sources.from_args(a.private, False)
+        errors, notes = parity.check(src.private)
+        for n in notes:
+            print(f"  note {n}")
+        for e in errors:
+            print(f"  FAIL {e}")
+        print("parity: OK" if not errors else f"parity: {len(errors)} problem(s)")
+        return 1 if errors else 0
+    model = load_network(_sources(a))
+    if a.what == "firewall":
+        return check_firewall(model)
+    # all
+    rc = check_firewall(model)
+    render_switch.render(model)
+    print("switch render: OK")
+    return rc
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(prog="homelab", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    def src_args(sp):
+        g = sp.add_mutually_exclusive_group()
+        g.add_argument("--examples", action="store_true", help="use *.example.yaml placeholders (no private repo)")
+        g.add_argument("--private", help="path to a homelab-private checkout")
+
+    r = sub.add_parser("render")
+    r.add_argument("target", choices=["vyos", "switch"])
+    r.add_argument("--out")
+    src_args(r)
+    r.set_defaults(func=cmd_render)
+
+    c = sub.add_parser("check")
+    c.add_argument("what", choices=["firewall", "parity", "all"])
+    src_args(c)
+    c.set_defaults(func=cmd_check)
+
+    a = p.parse_args(argv)
+    try:
+        return a.func(a)
+    except ConfigError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,84 @@
+# Single source of truth for VLANs, subnets and address reservations (PLAN.md §4.2).
+# The VyOS, ICX and OpenWrt renderers all read this file.
+#
+# MAC addresses for DHCP reservations are NOT here: they live in
+# homelab-private/inventory/hosts.yaml (schema: inventory/hosts.example.yaml).
+
+vlans:
+  mgmt:
+    id: 10
+    subnet: 10.10.10.0/24
+    dhcp: { start: 100, stop: 199 }
+    purpose: Switch, iDRAC, AP management, Proxmox/PBS web UIs. No internet except firmware updates.
+  trusted:
+    id: 20
+    subnet: 10.10.20.0/24
+    dhcp: { start: 100, stop: 249 }
+    ssid: Home
+    purpose: Personal devices. Stock-Orbi Wi-Fi lands here.
+  servers:
+    id: 30
+    subnet: 10.10.30.0/24
+    dhcp: { start: 100, stop: 199 }   # .200-.249 is the Cilium LoadBalancer pool
+    pxe: true                          # Talos nodes PXE-boot from here
+    purpose: Talos nodes, HP, R720, Proxmox guests, k8s LoadBalancer pool.
+  iot:
+    id: 40
+    subnet: 10.10.40.0/24
+    dhcp: { start: 100, stop: 249 }
+    ssid: Home-IoT
+    mdns: true
+    purpose: Smart devices. Internet only, isolated.
+  guest:
+    id: 50
+    subnet: 10.10.50.0/24
+    dhcp: { start: 100, stop: 249, lease_seconds: 7200 }
+    ssid: Home-Guest
+    client_isolation: true
+    purpose: Guest Wi-Fi. Internet only (no RFC1918 except DNS), client isolation.
+  cameras:
+    id: 60
+    subnet: 10.10.60.0/24
+    dhcp: { start: 100, stop: 199 }
+    purpose: Cameras. No internet.
+
+# ICX default VLAN is moved here; unused ports live here, disabled.
+blackhole: { id: 999, name: blackhole }
+
+# Router-internal networks (not on the switch).
+networks:
+  containers: 10.10.250.0/24      # VyOS container network (Pi-hole)
+  tailscale: 10.10.251.0/24       # Tailscale container network (zone: vpn)
+  wireguard: 10.10.200.0/24       # wg0; the server address can be overridden in homelab-private
+  lan_supernet: 10.10.0.0/16      # everything internal, for NAT and summary rules
+
+# Fixed addresses: host part only, inside the named VLAN (or network).
+reservations:
+  mgmt:
+    router: 1
+    switch: 2
+    r720-idrac: 21
+    orbi-1: 30
+    orbi-2: 31
+    orbi-3: 32
+  servers:
+    router: 1
+    cutover-test: 5
+    talos-vip: 10
+    talos-1: 11
+    talos-2: 12
+    talos-3: 13
+    hp: 20
+    r720: 21
+    immich: 23
+    home-assistant: 24
+    rest-server: 25
+  containers:
+    router: 1
+    pihole: 2
+  tailscale:
+    router: 1
+    tailscale: 2
+
+# Cilium LB IPAM pool (servers VLAN). .200 is the Gateway.
+lb_pool: { vlan: servers, start: 200, stop: 249, gateway: 200 }
