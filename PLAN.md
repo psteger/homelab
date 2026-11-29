@@ -1,6 +1,6 @@
 # Homelab Deployment Plan
 
-> **Status:** v2: design consensus after two rounds of external review · **Last updated:** 2026-11-28
+> **Status:** v2.3: design consensus after two rounds of external review, plus later additions (see §13) · **Last updated:** 2026-11-29
 > **Scope:** Rebuild of the home network and servers so that a single USB stick plus two git repos can bring everything back from a defined starting state (§7.5).
 > This file is meant to live in the **public** `homelab` repo. Identifying details (MAC addresses, public IP, device inventories, usernames) belong in the **private** `homelab-private` repo and are never written here.
 
@@ -10,7 +10,7 @@
 
 1. **The USB stick is the root of trust.** Plug it into the router, boot, and enter one passphrase (once per stage, two stages). It installs VyOS, configures the switch, builds the Kubernetes cluster and hands off to GitOps.
 2. **Git is the source of truth** for router, switch, Wi-Fi, cluster, Proxmox guests and even server power state.
-3. **No plaintext secrets in GitHub.** Secrets are SOPS-encrypted with age keys.
+3. **No plaintext secrets in GitHub, and no secrets at all in the public repo.** Secrets are SOPS-encrypted with age keys and live only in the private repo (D29). The public repo carries placeholder examples.
    - The **master key**, which decrypts everything, lives only on the USB stick (passphrase-protected) and in an offline backup.
    - The cluster holds a narrower **cluster key** that decrypts only what the cluster runs.
    - A cluster compromise therefore exposes network credentials and the nightly VolSync repository credentials. It does **not** expose backup encryption keys, the R720 backup copy or recovery credentials (§5).
@@ -23,7 +23,7 @@
 
 | Device | Specs | Role | Always on? |
 |---|---|---|---|
-| Lenovo ThinkCentre M720q | i3-8100T, 16 GB, 128 GB NVMe, Supermicro AOC-STGN-i2S (Intel 82599, 2× SFP+) | **VyOS router**: firewall, inter-VLAN routing, DHCP, DDNS, WireGuard, Pi-hole + Tailscale containers, PXE for Talos | Yes |
+| Lenovo ThinkCentre M720q | i3-8100T (→ i7-9700T later, Phase 11), 16 GB, 128 GB NVMe, Supermicro AOC-STGN-i2S (Intel 82599, 2× SFP+) | **VyOS router**: firewall, inter-VLAN routing, DHCP, DDNS, WireGuard, Pi-hole + Tailscale containers, PXE for Talos, optional Suricata detect-only (toggle, D28) | Yes |
 | Brocade ICX 6610-48P-E | 48× 1G PoE+, 8× 1/10G SFP+ (front) | **Core switch**, Layer 2 only (all routing on VyOS) | Yes |
 | 2× iProda MPC12P0ES | N97, 16 GB DDR4, 512 GB NVMe | **Talos** control-plane nodes that also run workloads | Yes |
 | 1× GMKtec G5 | N97, 12 GB DDR5, 256 GB | **Talos** control-plane node that also runs workloads | Yes |
@@ -68,6 +68,8 @@ There's no 10G LAN client today: ICX copper ports are 1G, and the N97s and HP ha
 | D25 | Cutover | **Checkpointed** (CP1–CP3) with an explicit **commit point**. Nothing irreversible before it. **The Calix is retired:** it's a fallback only until the commit point, then unplugged and removed | Every step before commit has a tested rollback. After commit, the M720q is the only router |
 | D26 | OpenWrt changes | **AP-local persistent watchdog** (reboot-safe, serialized confirm/rollback). rpcd `uci apply`/`confirm` documented as the alternative | Fits whole-file rendering; reverts even if SSH drops or the AP reboots |
 | D27 | Database backups | Each DB app: **dump → atomic publish → trigger VolSync** in one job. Failure or a stale dump means no backup and an alert | Live-file copies of SQLite/Postgres aren't consistent (local-path has no CSI snapshots) |
+| D28 | Router IDS | **Suricata, detect-only (never inline), as a VyOS container, toggled from git** (`network/vyos/suricata.yaml`, default **off**). Two profiles: `lite` for the i3-8100T, `full` after the i7-9700T upgrade. No automatic toggling | Inline IPS can't reach 8 Gbit on this hardware and would put the internet behind Suricata. Detect-only can't block or slow traffic, but packet capture still costs router CPU, so it's a deliberate per-PR choice. An auto-toggle would fight the reconciler's drift removal |
+| D29 | Secret placement | **Every `*.sops.yaml` lives in `homelab-private`**, at the same path it would have in `homelab`. The public repo has only `*.example.yaml` placeholders (same keys, dummy values) and **rejects** any SOPS or age file in pre-commit and CI. Kubernetes Secrets come from a private-repo Flux Kustomization (`secrets`) that app Kustomizations `dependsOn` | Public ciphertext can be harvested forever: one leaked age key would decrypt all history, including rotated secrets. SOPS also leaves key names (which services and credentials exist) in plaintext. Both repos are already pulled and merged, so the move costs almost nothing |
 
 ---
 
@@ -146,6 +148,7 @@ The VyOS, ICX and OpenWrt templates all read this one file.
 | Talos → OpenWrt APs | 22/tcp (+ 9100/tcp if exporter) | network reconciler, scrape |
 | Talos → iDRAC 10.10.10.21 | 623/udp | power reconciler |
 | Talos → router-local | 22/tcp, 443/tcp (API), 9100/tcp | network reconciler, scrape |
+| Router → monitoring ingest LB IP (servers) | VictoriaLogs + VictoriaMetrics ingest ports | Vector on the router, only while Suricata is enabled (§4.5) |
 
 **Router-local (VyOS input filter, separate from forwarding):**
 - All VLANs → Pi-hole (53), DHCP, NTP.
@@ -184,7 +187,53 @@ The VyOS, ICX and OpenWrt templates all read this one file.
 | PXE / TFTP | DHCP options + `service tftp-server` + iPXE → Talos Image Factory PXE URL | For Talos install/rebuild only |
 | Monitoring | `service monitoring prometheus node-exporter` | Scraped by the cluster |
 | NTP | VyOS | Serves all VLANs |
-| Skipped | IDS (Suricata), UPnP | Too heavy at 8 Gbit. UPnP off by default |
+| IDS | Suricata container, **detect-only, off by default**, toggled from git | See §4.5 |
+| Skipped | Inline IPS, UPnP | Inline IPS is too heavy at 8 Gbit (D28). UPnP off by default |
+
+### 4.5 Suricata detect-only toggle
+
+**Toggle file** (`network/vyos/suricata.yaml`, public repo):
+
+```yaml
+suricata:
+  enabled: false        # flip in a PR; the network reconciler applies it (commit-confirm as usual)
+  profile: lite         # lite = i3-8100T, full = after the i7-9700T upgrade
+  image: docker.io/jasonish/suricata@sha256:<pinned>   # Renovate bumps the digest
+  vector_image: docker.io/timberio/vector@sha256:<pinned>
+  capture: lan-trunk    # renderer resolves this to the LAN parent NIC (pre-NAT, real client IPs)
+  profiles:
+    lite:
+      cpu_quota: 1.0    # VyOS container cpu-quota (CPUs)
+      memory_mb: 1536
+      workers: 1
+      rules: et-open-reduced   # malware/exploit/compromised/C2 categories only
+      bpf: "not (src net 10.0.0.0/8 and dst net 10.0.0.0/8)"   # internet-facing traffic only
+      eve: [alert, stats]
+    full:
+      cpu_quota: 4.0
+      memory_mb: 3072
+      workers: 4
+      cpu_affinity: [4, 5, 6, 7]   # leave cores 0–3 for forwarding
+      rules: et-open
+      bpf: ""                      # also inspects inter-VLAN traffic
+      eve: [alert, stats, anomaly, dns, tls]
+```
+
+**What the renderer does:**
+- `enabled: false`: **no** Suricata or Vector container blocks are rendered. Because the reconciler does a full replace, turning it off removes and stops both containers. Logs on disk are kept.
+- `enabled: true`: renders two containers:
+  - `suricata`: host networking, capabilities `net-admin`/`net-raw`/`sys-nice`, the profile's `cpu-quota` and memory, AF_PACKET on the capture NIC, drops to an unprivileged user after opening sockets. `suricata.yaml` comes from `network/vyos/suricata/` with the profile's values. EVE JSON goes to a size-capped volume (2 GB, rotated).
+  - `vector` (small): tails EVE. Sends alerts to **VictoriaLogs** and Suricata stats (including kernel drops) to **VictoriaMetrics**.
+- Before committing, the reconciler pulls the pinned images (`add container image`). An image that won't pull fails the run before any config is touched.
+- Weekly rule refresh: a VyOS task-scheduler job, rendered only while enabled, runs `suricata-update` in the container, then `reload-rules`. A failed download keeps the previous rules.
+
+**Guardrails (alert, never auto-toggle):**
+- Grafana alert: router CPU > 85% on any core for 10 min while Suricata is enabled.
+- Grafana alert: Suricata kernel drops > 5% for 15 min. That means the profile is undersized: switch to `lite` or turn it off.
+- A Suricata crash or stall can't affect traffic: it isn't in the forwarding path.
+- Packet capture still costs CPU *in the kernel on the forwarding cores*, which `cpu-quota` doesn't cover. That's why it's off by default on the i3, and why on/off throughput numbers are recorded (Phase 6.6).
+
+**Toggling day to day:** a one-line PR (`enabled: true|false`, or `profile: lite|full`). The reconciler applies it within 10 minutes. From a workstation, `tools/` applies it immediately using the same render path. Runbook: `docs/runbooks/suricata.md`.
 
 ---
 
@@ -201,11 +250,13 @@ USB stick (data partition "HOMELAB")
 └── images/bootstrap.tar             ← bootstrap container image
 ```
 
-**Recipients by path** (enforced by `.sops.yaml` creation rules):
+**Where secrets live:** only in `homelab-private` (D29). Its paths mirror the public repo (for example `network/vyos/secrets.sops.yaml`), so the renderers find a secret next to the template's path, just in the other checkout.
 
-| Paths | Recipients | Why |
+**Recipients by path** (enforced by `.sops.yaml` creation rules in `homelab-private`):
+
+| Paths (in `homelab-private`) | Recipients | Why |
 |---|---|---|
-| `kubernetes/**`, `network/**`, `power/**`, `talos/**` | cluster, master, backup | The cluster runs these |
+| `kubernetes/**`, `network/**`, `power/**`, `talos/**`, `inventory/**`, `people/**` | cluster, master, backup | The cluster runs these, or renders from them |
 | `proxmox/**`, `pbs/**`, `recovery/**` (PBS encryption key, R720 restic password, Proxmox/PBS root credentials) | master, backup | Recovery-only: never in the cluster |
 
 **Handling rules:**
@@ -213,7 +264,9 @@ USB stick (data partition "HOMELAB")
 - **In the cluster:** Flux and the reconcilers hold the **cluster key** as the `sops-age` Secret.
 - **Master key during routine operation:** offline. It's loaded on a workstation only for provisioning (Ansible runs) and recovery.
 - **Leak prevention:**
-  - pre-commit (gitleaks + a check that every `*.sops.yaml` contains SOPS metadata) is the primary guard.
+  - pre-commit is the primary guard.
+    - **Public repo:** gitleaks, plus a hook that **rejects** any `*.sops.yaml`, `*.age` or file containing SOPS metadata. `.gitignore` also ignores those patterns.
+    - **Private repo:** gitleaks, plus a check that every `*.sops.yaml` (and every file under `secrets/`-style paths) actually contains SOPS metadata.
   - **GitHub push protection** blocks supported token formats before publication.
   - CI scanning is detection. It triggers rotation, because a pushed commit is already public.
 
@@ -231,7 +284,7 @@ USB stick (data partition "HOMELAB")
 | IPMI credentials | Cluster (power reconciler) | Same |
 | Master age identity | USB (passphrase) + offline only | Workstation, temporarily |
 
-`homelab-private` holds MAC addresses and DHCP reservations, the Calix WAN MAC fallback, port forwards, device and people names, Proxmox inventory dumps and the switch's pre-cutover config. Its sensitive values are SOPS-encrypted too.
+`homelab-private` holds **all encrypted secrets**, plus MAC addresses and DHCP reservations, the Calix WAN MAC fallback, port forwards, device and people names, Proxmox inventory dumps and the switch's pre-cutover config. Identifying-but-not-secret data may be plaintext there. Credentials are always SOPS-encrypted, even in the private repo.
 
 ---
 
@@ -242,42 +295,55 @@ USB stick (data partition "HOMELAB")
 ```
 homelab/
 ├── PLAN.md  README.md
-├── docs/runbooks/                            # switch baseline (serial), restore drills, cutover checklist
-├── .sops.yaml  .pre-commit-config.yaml  .gitleaks.toml
-├── .github/workflows/ci.yaml                 # lint, render w/ placeholders, secret scan
+├── docs/runbooks/                            # switch baseline (serial), restore drills, cutover checklist, suricata toggle
+├── .pre-commit-config.yaml  .gitleaks.toml   # rejects any *.sops.yaml / *.age (D29)
+├── .github/workflows/ci.yaml                 # lint, render w/ *.example.yaml placeholders, secret scan, no-SOPS check
 ├── network/
 │   ├── vlans.yaml                            # single source of truth (VLANs, subnets, SSIDs)
-│   ├── vyos/      templates/  values.yaml  secrets.sops.yaml
-│   ├── switch/    icx6610.yaml  templates/
-│   └── openwrt/   templates/  watchdog/  secrets.sops.yaml
+│   ├── vyos/      templates/  values.yaml  secrets.example.yaml  suricata.yaml (toggle)  suricata/ (suricata.yaml, rule categories, vector.toml)
+│   ├── switch/    icx6610.yaml  templates/  secrets.example.yaml
+│   └── openwrt/   templates/  watchdog/  secrets.example.yaml
 ├── tests/
 │   └── firewall-invariants.yaml              # hand-written, NOT generated
 ├── bootstrap/
 │   ├── usb/        # custom VyOS ISO + data partition (Makefile: usb, usb-refresh)
 │   └── container/  # bootstrap image: talosctl, talhelper, flux, kubectl, helm, sops, age, renderers
 ├── tools/          # render, diff/apply, vlan-probe, switch-baseline, handoff (shared with reconcilers)
-├── talos/          talconfig.yaml  talsecret.sops.yaml  patches/
+├── talos/          talconfig.yaml  talsecret.example.yaml  patches/
 ├── kubernetes/
-│   ├── flux/             # cluster entrypoint Kustomizations
+│   ├── flux/             # cluster entrypoint Kustomizations (incl. the GitRepository + `secrets` Kustomization for homelab-private)
 │   ├── infrastructure/   # cilium (+ network policies), cert-manager, local-path, volsync, monitoring, reconcilers
-│   └── apps/             # vaultwarden, gitea, jellyfin, arr/, gatus, ... (+ per-app db-dump jobs)
-├── power/          r720xd.yaml  secrets.sops.yaml
+│   └── apps/             # vaultwarden, gitea, jellyfin, arr/, gatus, ... (+ per-app db-dump jobs); Secrets referenced by name only
+├── power/          r720xd.yaml  secrets.example.yaml
 ├── proxmox/        ansible/  tofu/
-├── pbs/            ansible/        # HP host PBS + R720 PBS
-└── recovery/       *.sops.yaml     # master-only material
+└── pbs/            ansible/        # HP host PBS + R720 PBS
 ```
 
 ### Private: `homelab-private`
 
 ```
 homelab-private/
-├── inventory/hosts.yaml         # MACs, serials, reservations
-├── network/overrides.yaml       # port forwards, WAN MAC fallback, device firewall exceptions
-├── people/                      # user lists for Immich/Vaultwarden (SOPS)
-└── inventory-dumps/             # Phase 0 output (Calix, Proxmox, Slate AX, switch pre-cutover config)
+├── .sops.yaml  .pre-commit-config.yaml       # path → recipient rules (§5); enforce "every secret is encrypted"
+├── inventory/hosts.yaml                      # MACs, serials, reservations
+├── network/
+│   ├── overrides.yaml                        # port forwards, WAN MAC fallback, device firewall exceptions
+│   ├── vyos/secrets.sops.yaml                # mirrors homelab/network/vyos/
+│   ├── switch/secrets.sops.yaml
+│   └── openwrt/secrets.sops.yaml
+├── talos/talsecret.sops.yaml
+├── power/secrets.sops.yaml                   # IPMI
+├── kubernetes/secrets/<namespace>/*.sops.yaml  # Secret manifests; applied by Flux Kustomization `secrets` with SOPS decryption
+├── proxmox/  pbs/                            # *.sops.yaml: master-only provisioning secrets
+├── recovery/*.sops.yaml                      # master-only material
+├── people/                                   # user lists for Immich/Vaultwarden (SOPS)
+└── inventory-dumps/                          # Phase 0 output (Calix, Proxmox, Slate AX, switch pre-cutover config)
 ```
 
-The renderers merge `homelab` values with `homelab-private` overrides. Flux pulls both repos: public over HTTPS, private with a read-only deploy key.
+**How the two repos combine:**
+- **Renderers** (VyOS, switch, OpenWrt, power, Talos) read templates and values from `homelab`, then overrides and decrypted secrets from the same path in `homelab-private`.
+- **CI in `homelab`** renders with the `*.example.yaml` files instead, so every template is tested without any real secret.
+- **Flux** pulls both repos: the public one over HTTPS, the private one with a read-only deploy key. App Kustomizations in `homelab` `dependsOn` the `secrets` Kustomization from `homelab-private`, so a pod never starts before its Secret exists.
+- **Every `*.example.yaml` must list exactly the keys of its real counterpart.** A renderer check fails if either side has a key the other lacks.
 
 ---
 
@@ -339,7 +405,7 @@ All reconcilers live in `kubernetes/infrastructure/reconcilers/` and share code 
 ### 8.1 VyOS (`network-reconciler`, every 10 min)
 
 1. Pull both repos, decrypt, and render a **full** config (full replace removes drift).
-2. `compare` against running. If there's no diff, stop.
+2. `compare` against running. If there's no diff, stop. If the render includes containers whose pinned images aren't present (for example, Suricata just enabled), pull them first, and abort if a pull fails.
 3. `commit-confirm 5` (configured to **reload, not reboot**, on rollback).
 4. Health checks: WAN reachable, Pi-hole answering, router API still reachable from the job.
 5. **`confirm`**, then **`save`**. If the job never confirms because it lost connectivity, VyOS rolls back automatically after 5 minutes.
@@ -484,7 +550,7 @@ Tasks:
 - [ ] **Domain:** buy via Cloudflare Registrar. Create a zone-scoped API token (DNS edit) for DDNS and cert-manager.
 - [ ] **Repos and keys:**
   - Create `homelab` (public) and `homelab-private` (private), with **secret-scanning push protection** on both.
-  - Generate the **cluster**, **master** and **offline backup** age keys. Set up `.sops.yaml` path rules and pre-commit.
+  - Generate the **cluster**, **master** and **offline backup** age keys. Set up `.sops.yaml` path rules in `homelab-private`, and pre-commit in both repos (the public one rejects SOPS/age files, D29).
   - Store the backup key offline.
 - [ ] **Calix inventory** (it's the live router today): port forwards, DHCP reservations, DNS settings. Note where its status page shows the WAN IP (needed for rollback).
 - [ ] **Slate AX:**
@@ -609,7 +675,7 @@ If there's no WAN lease at CP1: power-cycle the ONT, then enable the Calix-MAC f
   - **Cilium**: LB IPAM pool `.200–.249`, L2 announcements, Gateway API, and the **cluster-wide egress policy** for mgmt/router-local.
   - **cert-manager**: Cloudflare DNS-01 wildcard for `*.home.<domain>`.
   - **local-path-provisioner** and **VolSync**.
-  - **Monitoring**: VictoriaMetrics + Grafana, scraping VyOS node-exporter, switch SNMP, Talos.
+  - **Monitoring**: VictoriaMetrics + VictoriaLogs + Grafana, scraping VyOS node-exporter, switch SNMP, Talos. Ingest exposed on an LB IP for the router's Vector (§4.5).
   - **Gatus**: internet uptime/outage history, plus service checks.
   - **Reconcilers**, in dry-run.
 - [ ] Handoff to `main` once Ready (§7.2).
@@ -630,6 +696,21 @@ If there's no WAN lease at CP1: power-cycle the ONT, then enable the Calix-MAC f
 - [ ] Gate test: a reconciler-applied switch change goes through the full `reload after` → `write memory` → `reload cancel` → verify-none-scheduled path.
 
 **Exit:** both reconcilers in apply mode. Gate tests recorded.
+
+### Phase 6.6 (optional): Router Suricata, detect-only
+
+**Entry:** Phase 6.5 complete. Run in a low-traffic window.
+
+- [ ] Renderer support for `network/vyos/suricata.yaml` (§4.5) and the render-with-placeholders CI check, with `enabled: false` rendering **zero** container lines for Suricata/Vector.
+- [ ] Baseline with Suricata **off**: Phase 3's three throughput numbers plus per-core router CPU during the test.
+- [ ] PR `enabled: true` (`lite`). Reconciler applies it: commit-confirm, health checks, confirm, save.
+- [ ] End-to-end test: from a trusted client, `curl http://testmynids.org/uid/index.html`. The ET "id check returned root" alert shows up in Grafana (VictoriaLogs) within a minute.
+- [ ] Repeat the throughput numbers and per-core CPU with Suricata **on**. Record kernel drops.
+- [ ] PR `enabled: false`. Both containers are gone and throughput matches the baseline.
+- [ ] Router reboot with it enabled: it comes back enabled. With it disabled: it stays off.
+- [ ] Leave it at whatever setting you choose. Expected while on the i3: **off** most of the time, `lite` when wanted.
+
+**Exit:** on → off → on works via PRs alone. Test alert visible. On/off numbers recorded in `docs/runbooks/suricata.md`.
 
 ### Phase 7: HP Proxmox rework
 
@@ -708,7 +789,13 @@ If there's no WAN lease at CP1: power-cycle the ONT, then enable the Calix-MAC f
 - **10G LAN client** (X520/ConnectX-3 in the HP) to verify full 8 Gbit forwarding.
 - **Cloud backups:** Immich library first (~2 TB ≈ $12–14/mo on B2), then PBS S3 datastore (tech preview in PBS 4) or `restic copy` for VolSync repos.
 - **UPS** + NUT (graceful shutdown of the HP and cluster, and the router last).
-- **XGS-PON SFP+ stick** to replace the ONT (a WAN module swap plus small config change).
+- **XGS-PON SFP+ stick** to replace the ONT (a WAN module swap plus small config change). **Research item:** the ONT is believed to be a Calix GP1100X. No public WAS-110/8311 guide or Brightspeed success report exists yet. Blocked on the GP1100X identity values (equipment ID, hardware/software version) and on whether Brightspeed's Calix OLT accepts a non-Calix ONU. Ask the 8311/pon.wiki community before buying. Keep the GP1100X for rollback and support calls. The serial goes in the private repo only.
+- **Router CPU upgrade, i3-8100T → i7-9700T** (not the i9-9900T: hyperthreading adds little for routing, at 2–2.5× the price):
+  1. Update the M720q BIOS **before** swapping (9th-gen support).
+  2. Use a 90 W power adapter (i7 plus the 82599 in the riser).
+  3. Watch transceiver and CPU temperatures. Sustained turbo is limited in the Tiny case.
+  4. Re-run the Phase 3 throughput numbers with Suricata off, then on with `full`.
+  5. PR: `profile: full`, `enabled: true` (expected to be on most of the time afterwards).
 - **Dedicated low-power NAS.** Then the HP returns to compute only.
 - **R720 burst compute:** reinstall as Proxmox VE + PBS and add a Talos worker VM, if wanted.
 - **Registry pull-through cache**, if the GitHub-outage rehearsal shows it's worth it.
@@ -740,6 +827,9 @@ If there's no WAN lease at CP1: power-cycle the ONT, then enable the Calix-MAC f
 | Lost USB or forgotten passphrase | Can't decrypt the repo | Offline backup age key as an extra SOPS recipient |
 | Cluster compromise | Network creds + nightly backups exposed | Cluster key scoped by path. rest-server append-only. R720 copy, PBS keys and master key outside the cluster |
 | Plaintext secret committed to public repo | Leak (history is forever) | pre-commit + **push protection** (prevention). CI (detection → rotate). Identifying data in the private repo |
+| Encrypted secret committed to public repo by mistake | Ciphertext public forever | Public pre-commit, CI and `.gitignore` all reject `*.sops.yaml`/`*.age`/SOPS metadata. If one slips through: rotate those secrets |
+| Private repo leaks (account compromise, deploy key) | Identifying data exposed; secrets still encrypted | Credentials are SOPS-encrypted even there. Deploy key is read-only. Rotate the age keys if the master key could also be affected |
+| `*.example.yaml` drifts from the real secret keys | CI passes but the real render fails | Key-parity check in the renderer (§6) |
 | Stale or failed DB dump | Inconsistent or old restore | Dump-gated trigger. Staleness check. Alerts |
 | Append-only repo meets VolSync retention | Backups start failing | VolSync retention disabled. HP-local forget/prune. Verified after the first retention cycle |
 | rsync of a live restic repo | Inconsistent copy | Replaced by `restic copy` into independent repos + `restic check` |
@@ -753,6 +843,9 @@ If there's no WAN lease at CP1: power-cycle the ONT, then enable the Calix-MAC f
 | Converted RBS50 flashed with the wrong image | Wrong port mapping or unbootable unit | Choose the image by physical label, flash via nmrpflash, keep stock firmware for revert |
 | VLANs over wireless mesh backhaul | Fiddly, unstable | Prefer Ethernet backhaul to the RBS50s |
 | VyOS rolling regressions | Router bugs | Pinned known-good build. Upgrade deliberately, validated in a VM first |
+| Suricata capture eats router CPU | Lower forwarding throughput | Off by default on the i3. `lite` profile with BPF filter and `cpu-quota`. CPU and kernel-drop alerts. One-line PR to turn it off. On/off numbers recorded |
+| Suricata parses hostile traffic with raw-socket access on the router | Router compromise via a Suricata bug | Detect-only, digest-pinned image with Renovate updates, drops privileges after opening sockets, off when not wanted |
+| Suricata image unavailable when enabling | Toggle fails | Reconciler pulls before commit and aborts cleanly. Not needed for bootstrap (default off) |
 
 ---
 
@@ -770,6 +863,9 @@ If there's no WAN lease at CP1: power-cycle the ONT, then enable the Calix-MAC f
 | Which Orbi is the converted RBS50; which units can be wired | Before Phase 10 |
 | Full image inventory and how far bootstrap gets without GitHub/ghcr | Phase 2 rehearsal |
 | VolSync behavior with retention disabled on the pinned version | Phase 8 |
+| VyOS container `cpu-quota`/capabilities syntax and image-pull behavior on the pinned rolling build | Phase 2 VM rehearsal |
+| Whether AF_PACKET on the 82599 LAN NIC reports VLAN IDs with hardware VLAN stripping on | Phase 6.6 |
+| GP1100X identity values and community reports for Calix OLTs | Before buying an XGS-PON stick (Phase 11) |
 
 ---
 
@@ -780,3 +876,5 @@ If there's no WAN lease at CP1: power-cycle the ONT, then enable the Calix-MAC f
 | v1 | 2026-11-27 | Initial plan |
 | v2 | 2026-11-28 | Two rounds of external LLM review, consensus reached. Changes: final switch mgmt path set in Phase 0 + LAN-only SSH entry test; narrow platform flows, router-local policy and Cilium egress policy with negative/DNS tests; hand-written firewall invariants; checkpointed cutover with commit point and 45-min bounded switch window with baseline proof; Slate AX AllowedIPs/DNS/re-resolution prep and a named-service tunnel test; `ap-stock`/`ap-openwrt` port roles; pinned SHA pair + pinned-first Flux handoff; recovery scope; GitHub/ghcr outage rehearsal; `restic copy` replacing rsync; restore drills with HP staging offline (record + file, Immich photo); dedicated HDD-A backup partition; PBS co-installed on the HP host; append-only rest-server, one repo per PVC, HP-local forget/prune; dump-gated DB backups; split cluster/master keys + credential-holder table; push protection; VyOS `save` after confirm; apply-mode gate with reboot test; reboot-safe OpenWrt watchdog; three-number throughput reporting |
 | v2.1 | 2026-11-28 | Calix retirement made explicit: fallback only until the commit point, unplugged at commit, optional 7-day shelf soak, then removed |
+| v2.2 | 2026-11-29 | D28: Suricata detect-only on the router as a git toggle (default off, `lite`/`full` profiles, §4.5, Phase 6.6). VictoriaLogs added. i7-9700T upgrade path (Phase 11). GP1100X XGS-PON research item |
+| v2.3 | 2026-11-29 | D29: all encrypted secrets moved to `homelab-private` (mirrored paths); public repo holds `*.example.yaml` placeholders and rejects SOPS/age files; Flux `secrets` Kustomization from the private repo; key-parity check |

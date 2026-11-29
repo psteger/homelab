@@ -1,7 +1,13 @@
 # ---------------------------------------------------------------------------
-# Secrets: NEVER commit plaintext. Encrypted files are *.sops.yaml / *.age.
+# Secrets: this is the PUBLIC repo. No secrets at all, not even encrypted
+# (PLAN.md D29). Encrypted *.sops.yaml / *.age files belong in homelab-private.
+# Placeholders are *.example.yaml and are allowed.
 # ---------------------------------------------------------------------------
-# age identities (plaintext). Encrypted copies end in .age and are allowed.
+*.sops.yaml
+*.sops.yml
+*.sops.json
+*.age
+# age identities (plaintext)
 *.agekey
 keys.txt
 age.key
