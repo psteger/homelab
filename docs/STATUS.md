@@ -8,6 +8,11 @@ operator actions still needed. The plan itself is [PLAN.md](../PLAN.md).*
 | Area | What | Verified by | Commit |
 |---|---|---|---|
 | Router (VyOS) | `network/vlans.yaml` source of truth; renderer for the full config: VLANs, zone firewall, NAT, DNS redirect to Pi-hole, Kea DHCP + PXE, NTP, SSH, API, DDNS, WireGuard, Pi-hole + Tailscale containers, Suricata toggle, flowtable offload | Real VyOS VM (pinned 2026.11.26 rolling): both commits accepted, images pulled, containers running, idempotent re-apply clean | `678917d` |
+| Router apply path | `homelab apply vyos`: full-replace diff → prepare (volumes, files, image pre-pull) → `commit-confirm` → health (WAN, Pi-hole DNS, API) → confirm + save. Rollback reloads, no reboot | VM over SSH: no-op diff on an identical render, change confirmed + saved, unconfirmed commit rolled back by VyOS on its own | `acfba46` |
+| Router fix found by that test | Containers had **no network at all**: the global invalid-state drop also applied to bridged ARP. Fixed (`accept-invalid arp`); containers now use upstream resolvers so Pi-hole can build its blocklist on a fresh volume. The earlier "containers running" check only proved the processes were up | Pi-hole answers DNS in the VM | `acfba46` |
+| Switch apply planner | Port-set diff with FastIron-safe ordering (removals first, `dual-mode` before membership), uplink/mgmt guard, `reload after` session. Reload command syntax is a parameter until Phase 0 confirms it on 08.0.30 | 6 tests (no hardware) | `acfba46` |
+| vlan-probe | `sudo uv run homelab vlan-probe --iface <nic>` on a laptop at the test-trunk port: DHCP lease check per VLAN, then 58 of the router invariants live (listeners stand in for absent hosts); the rest are skipped with the reason (need WAN/VPN vantage) | Plan tests; live part needs hardware | `acfba46`+ |
+| Renovate | `renovate.json`: digest-pinned router images, Talos/Kubernetes (grouped with Cilium, never automerged), Flux/Helm, CI actions, pre-commit | JSON valid; takes effect once the Renovate app is enabled on the repo | `acfba46` |
 | Firewall invariants | 87 hand-written probes, evaluated against the *rendered* commands by an independent parser | 12 mutation tests prove injected holes are caught | `678917d` |
 | Switch | Full FastIron 08.0.30 config + Phase 0 serial baseline. Port map is a draft until the Phase 0 cabling record | Tests | `678917d`, `61d0ad8` |
 | Phase 0 tooling | `docs/runbooks/phase0.md`, one-command Proxmox inventory (encrypted before it touches disk), `tools/with-master-key.sh` (one passphrase prompt) | Tests | `61d0ad8` |
@@ -68,6 +73,9 @@ with `tools/with-master-key.sh`. Details: [docs/runbooks/phase0.md](runbooks/pha
 
 ## Next autonomous work
 
-- Bootstrap container, custom ISO/USB build, Stage A/B scripts, Stage A tested in a VM.
-- `tools/vlan-probe`; network reconciler (router + switch diff/apply with rollback) and its CronJob.
-- Proxmox/PBS Ansible + OpenTofu; Phase 8 app manifests; Renovate config.
+- **In progress:** Stage A (USB → installed router), tested in a VM: stock pinned ISO plus a
+  `HOMELAB` data partition, bootstrap container, scripted `install image`. The installed
+  config is the base render without containers; Stage B loads router images from the USB
+  and runs `homelab apply vyos`.
+- Stage B orchestration, reconciler CronJob (wraps the apply path above), handoff tool.
+- Proxmox/PBS Ansible + OpenTofu; Phase 8 app manifests.

@@ -11,7 +11,9 @@ tests/firewall-invariants.yaml whose source is in a VLAN runs with that exact so
 address. When the destination is a client address, a listener answers there from the
 destination VLAN's namespace, so the probe measures the router, not an absent host.
 
-Verdicts: TCP connect or RST = accept (the packet got through), timeout = drop.
+Verdicts: TCP connect or RST = accept (the packet got through), timeout = drop. This relies
+on the firewall only ever dropping, never rejecting (a firewall RST would read as accept);
+tests/test_vlan_probe.py fails if a reject action appears.
 UDP: DNS and NTP get real queries; other UDP needs a listener (datagram arrives = accept).
 Probes needing another vantage point (from WAN, VPN, the router or a container) are
 reported as skipped, with the reason.
@@ -156,6 +158,13 @@ def tcp_verdict(lab: Lab, vlan: str, src: str, dst: str, port: int) -> str:
     return lab.nsexec(vlan, "python3", "-c", code, timeout=15).strip()
 
 
+def icmp_verdict(lab: Lab, vlan: str, src: str, dst: str) -> str:
+    """ping prints statistics on failure too: the verdict is the exit status, never stdout."""
+    r = subprocess.run(["ip", "netns", "exec", lab.ns[vlan][0], "ping", "-c1", "-W2", "-I", src, dst],
+                       capture_output=True, text=True, timeout=15)
+    return "accept" if r.returncode == 0 else "drop"
+
+
 def dns_query() -> bytes:
     return struct.pack(">HHHHHH", 0x1234, 0x0100, 1, 0, 0, 0) + b"\x03one\x03one\x03one\x03one\x00\x00\x01\x00\x01"
 
@@ -225,7 +234,7 @@ def run_live(iface: str, addr: Addressing, probes: list[dict], log=print) -> lis
             elif proto == "udp":
                 got = udp_verdict(lab, pl.src_vlan, p["from"], p["to"], p["port"], hit)
             else:
-                got = "accept" if lab.nsexec(pl.src_vlan, "ping", "-c1", "-W2", "-I", p["from"], p["to"], check=False) else "drop"
+                got = icmp_verdict(lab, pl.src_vlan, p["from"], p["to"])
             if proc:
                 proc.kill()
             status = "ok  " if got == p["expect"] else ("??  " if got == "unknown" else "FAIL")
